@@ -410,13 +410,16 @@ export class SeaportIndexer {
 
         // Fallback: if order_hash didn't match an offer, try by ens_name_id + buyer_address.
         // Only valid for genuine offer acceptances (ENS in consideration) — a listing purchase
-        // must never be linked to an unrelated open offer from the same buyer.
+        // must never be linked to an unrelated open offer from the same buyer. Only hashless
+        // offers (created through the Grails API) qualify: an offer with a stored hash that isn't
+        // the on-chain one is a different order.
         if (!offerId && isOfferAcceptance && buyerAddress) {
           const fallbackOfferQuery = `
             SELECT id, source FROM offers
             WHERE ens_name_id = $1
             AND buyer_address = $2
             AND status IN ('pending', 'accepted')
+            AND order_hash IS NULL
             ORDER BY created_at DESC
             LIMIT 1
           `;
