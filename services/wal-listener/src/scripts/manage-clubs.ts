@@ -43,13 +43,20 @@
  *   - CSV: name1.eth\nname2.eth\n
  *   - TXT: name1.eth\nname2.eth\n (lines starting with # are ignored)
  *
+ * Normalization:
+ *   - add / add-pattern store names in ENSIP-15 normalized form (e.g. "Farfetch'd.eth"
+ *     is stored as "farfetch’d.eth"). Names that can't be normalized are rejected and
+ *     listed in the summary.
+ *   - remove normalizes when it can and otherwise uses the name as given, so a name that
+ *     can't be normalized can still be removed.
+ *
  * Architecture:
  *   - club_memberships table is the source of truth
  *   - Triggers automatically sync to ens_names.clubs (denormalized)
  *   - WAL listener syncs to Elasticsearch automatically
  */
 
-import { getPostgresPool, closeAllConnections, safeNormalize } from '../../../shared/src';
+import { getPostgresPool, closeAllConnections, safeNormalize, normalizeEnsName } from '../../../shared/src';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -72,8 +79,31 @@ function loadNamesFromFile(filePath: string): string[] {
     throw new Error(`Unsupported file format: ${ext}. Use .json, .csv, or .txt`);
   }
 
-  // Normalize all names per ENSIP-15
-  return names.map(name => safeNormalize(name));
+  return names;
+}
+
+/**
+ * Normalize names per ENSIP-15 for adding to a club. Names that can't be normalized
+ * aren't valid ENS names, so they're rejected rather than stored as given.
+ */
+function normalizeNamesForAdd(names: string[]): { valid: string[]; rejected: string[] } {
+  const valid = new Set<string>();
+  const rejected: string[] = [];
+
+  for (const name of names) {
+    const result = normalizeEnsName(name);
+    if (!result.isValid || !result.normalized) {
+      rejected.push(name);
+      console.log(`  ✗ ${name} (rejected: ${result.isPlaceholder ? 'placeholder name' : result.error})`);
+      continue;
+    }
+    if (result.normalized !== name) {
+      console.log(`  ~ ${name} → ${result.normalized} (normalized)`);
+    }
+    valid.add(result.normalized);
+  }
+
+  return { valid: [...valid], rejected };
 }
 
 function generateNamesFromPattern(pattern: string): string[] {
@@ -115,8 +145,10 @@ async function ensureClubExists(clubName: string, description?: string) {
   );
 }
 
-async function addNamesToClub(clubName: string, names: string[], description?: string) {
-  console.log(`Adding ${names.length} names to club "${clubName}"...`);
+async function addNamesToClub(clubName: string, inputNames: string[], description?: string) {
+  console.log(`Adding ${inputNames.length} names to club "${clubName}"...`);
+
+  const { valid: names, rejected } = normalizeNamesForAdd(inputNames);
 
   // Ensure the club exists
   await ensureClubExists(clubName, description);
@@ -151,10 +183,16 @@ async function addNamesToClub(clubName: string, names: string[], description?: s
   console.log(`\nSummary:`);
   console.log(`  Added: ${added}`);
   console.log(`  Skipped (already in club): ${skipped}`);
+  if (rejected.length > 0) {
+    console.log(`  Rejected (not valid ENS names): ${rejected.length}`);
+    for (const name of rejected) {
+      console.log(`    ${name}`);
+    }
+  }
   if (errors.length > 0) {
     console.log(`  Errors: ${errors.length}`);
   }
-  console.log(`  Total processed: ${names.length}`);
+  console.log(`  Total processed: ${inputNames.length}`);
   console.log(`\n✓ Triggers have auto-synced to ens_names.clubs`);
   console.log(`⚠️  Don't forget to resync Elasticsearch: npx tsx src/scripts/resync-elasticsearch.ts`);
 }
@@ -378,7 +416,7 @@ async function main() {
           process.exit(1);
         }
 
-        const names = loadNamesFromFile(filePath);
+        const names = loadNamesFromFile(filePath).map(name => safeNormalize(name));
         await removeNamesFromClub(clubName, names);
         break;
       }
