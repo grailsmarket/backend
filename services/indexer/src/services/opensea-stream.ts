@@ -825,17 +825,18 @@ export class OpenSeaStreamListener {
           }
         }
 
-        // Offers created through the Grails API are stored without an order hash, so accepting
-        // one never matches above and can only be found by name + buyer. An offer that has a
-        // hash, and it isn't the event's, is a different order: when the event carries a hash,
-        // only hashless offers qualify.
+        // Offers created through the Grails API keep their order hash in order_data.orderHash,
+        // not in the order_hash column, so accepting one never matches above. When the event
+        // carries a hash, only an offer whose signed order is the filled one qualifies: a buyer's
+        // other offer on the name (another marketplace's, or an older Grails one) is not proof of
+        // this fill. Without an event hash, fall back to the buyer's latest open offer.
         if (!isNativeEthPayment && buyerAddress) {
           const findOfferQuery = `
             SELECT id, source FROM offers
             WHERE ens_name_id = $1
             AND buyer_address = $2
             AND status IN ('pending', 'accepted')
-            AND ($3::text IS NULL OR order_hash IS NULL)
+            AND ($3::text IS NULL OR lower(order_data->>'orderHash') = lower($3::text))
             ORDER BY created_at DESC
             LIMIT 1
           `;

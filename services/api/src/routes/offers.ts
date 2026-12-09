@@ -127,7 +127,13 @@ export async function offersRoutes(fastify: FastifyInstance) {
         body.buyerAddress.toLowerCase(), // Normalize to lowercase
         verified.amountWei,
         verified.currencyAddress,
-        JSON.stringify(body.orderData),
+        // The indexer matches a fill to this offer by order_data.orderHash, so store the hash
+        // computed from the signed order, not the one the client sent. (verifyOfferOrder already
+        // parsed a string orderData, so JSON.parse can't throw here.)
+        JSON.stringify({
+          ...(typeof body.orderData === 'string' ? JSON.parse(body.orderData) : body.orderData),
+          orderHash: verified.orderHash,
+        }),
         body.expiresAt ? new Date(body.expiresAt) : null,
       ]);
 
