@@ -763,8 +763,8 @@ export class OpenSeaStreamListener {
 
       // Identify the exact order that was fulfilled. The event's order_hash is authoritative —
       // it says which record (listing vs offer) was executed and therefore which marketplace
-      // the order originated on. The heuristic matches further down are only trusted when the
-      // hash matches nothing (some stream payloads omit order_hash).
+      // the order originated on. The heuristic matches further down only run when the hash
+      // matches nothing, and only for records that could still be the filled order (see below).
       const eventOrderHash: string | null = eventData.order_hash || null;
       let listingId: number | undefined;
       let listingSource: string | null = null;
@@ -798,8 +798,13 @@ export class OpenSeaStreamListener {
 
       if (!listingId && !offerId) {
         // No order-hash match: fall back to heuristics.
+        // Every listing we store carries its order hash, so when the event names a hash we don't
+        // have, the filled order was none of our listings (e.g. another marketplace's order that
+        // OpenSea reports). Linking the seller's latest listing would then credit the sale to
+        // whichever marketplace that listing came from, so the listing heuristic only runs for
+        // payloads that omit order_hash.
         // Include recently-sold listings in case the Seaport indexer already marked it as sold.
-        if (sellerAddress) {
+        if (sellerAddress && !eventOrderHash) {
           const findListingQuery = `
             SELECT id, source, status FROM listings
             WHERE ens_name_id = $1
@@ -820,12 +825,18 @@ export class OpenSeaStreamListener {
           }
         }
 
+        // Offers created through the Grails API keep their order hash in order_data.orderHash,
+        // not in the order_hash column, so accepting one never matches above. When the event
+        // carries a hash, only an offer whose signed order is the filled one qualifies: a buyer's
+        // other offer on the name (another marketplace's, or an older Grails one) is not proof of
+        // this fill. Without an event hash, fall back to the buyer's latest open offer.
         if (!isNativeEthPayment && buyerAddress) {
           const findOfferQuery = `
             SELECT id, source FROM offers
             WHERE ens_name_id = $1
             AND buyer_address = $2
             AND status IN ('pending', 'accepted')
+            AND ($3::text IS NULL OR lower(order_data->>'orderHash') = lower($3::text))
             ORDER BY created_at DESC
             LIMIT 1
           `;
@@ -833,6 +844,7 @@ export class OpenSeaStreamListener {
           const offerResult = await this.pool.query(findOfferQuery, [
             ensNameId,
             buyerAddress,
+            eventOrderHash,
           ]);
 
           if (offerResult.rows.length > 0) {
