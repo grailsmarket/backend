@@ -37,6 +37,7 @@ export async function subgraphRoutes(fastify: FastifyInstance) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Authorization': `Bearer: ${config.theGraph.apiKey}`,
         },
         body: JSON.stringify(body),
       });
