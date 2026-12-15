@@ -12,6 +12,7 @@ import {
   currentTokenOf,
   fetchAvatarFromWorker,
   ensNameIdForName,
+  sqlOfferDisplayOrder,
 } from '../../../shared/src';
 import { getBestListingForNFT, getBestOfferForNFT } from '../services/opensea';
 import { ethers } from 'ethers';
@@ -400,13 +401,12 @@ export async function namesRoutes(fastify: FastifyInstance) {
         details.id
           ? pool
               .query(
-                // offer_amount_wei is VARCHAR(78); cast to numeric so the
-                // top-N sort is by value, not lexicographic ("9..." vs "10...").
+                // Highest offer first, in ETH terms (USDC converted), as /offers/name/:name orders them
                 `SELECT o.*, e.name, e.token_id, e.ens_version AS version
                    FROM offers o
                    JOIN ens_names e ON o.ens_name_id = e.id
                   WHERE o.ens_name_id = $1 AND o.status = $2
-                  ORDER BY o.offer_amount_wei::numeric DESC, o.created_at DESC
+                  ORDER BY ${sqlOfferDisplayOrder('o')}
                   LIMIT $3`,
                 [details.id, query.offersStatus, query.offersLimit]
               )

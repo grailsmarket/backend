@@ -108,7 +108,7 @@ All endpoints are prefixed with `/api/v1/`
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/offers` | Optional | Get offers with filters |
-| GET | `/offers/:name` | Optional | Get offers for specific ENS name |
+| GET | `/offers/name/:name` | Optional | Offers on an ENS name (`status`, default `pending`; paginated). Highest first in ETH terms (USDC converted, as for listings below), then Grails offers, then newest (`sqlOfferDisplayOrder`); `/names/:name/bundle` orders its offers the same way |
 | GET | `/offers/address/:address` | Optional | Get offers by address |
 | POST | `/offers` | Yes | Submit new offer (verified, see [Order verification](#order-verification)) |
 | DELETE | `/offers/:id` | Yes | Cancel offer |
