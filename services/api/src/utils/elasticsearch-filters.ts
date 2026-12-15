@@ -3,7 +3,7 @@
  * Used by both /search and /watchlist/search endpoints
  */
 
-import { esExpiryPhaseQuery, esWithinGracePeriodQuery } from '../../../shared/src';
+import { esExpiryPhaseQuery, esWithinGracePeriodQuery, ETH_LIKE_CURRENCIES, USDC_ADDRESS, ethWeiToUsdcUnits } from '../../../shared/src';
 
 export interface ESFilterOptions {
   // Search query
@@ -13,9 +13,12 @@ export interface ESFilterOptions {
   page?: number;
   limit?: number;
 
-  // Price filters
+  // Price filters, in ETH wei
   minPrice?: string;
   maxPrice?: string;
+  // Latest ETH/USD price (getEthUsdPrice), to match USDC listings against minPrice/maxPrice.
+  // Without it, a price filter leaves USDC listings out.
+  ethUsdPrice?: number | null;
 
   // Offer filters
   minOffer?: string;
@@ -120,6 +123,7 @@ export function buildESFilters(options: ESFilterOptions): { must: any[]; filter:
     q,
     minPrice,
     maxPrice,
+    ethUsdPrice,
     minOffer,
     maxOffer,
     minLength,
@@ -295,12 +299,24 @@ export function buildESFilters(options: ESFilterOptions): { must: any[]; filter:
     });
   }
 
-  // Price filters
+  // Price filters. `price` is in the listing currency's smallest unit, so each currency gets
+  // its own range: ETH/WETH (or no currency, which the wal-listener treats as ETH) use the
+  // ETH wei bounds as they are, USDC uses them converted at the current ETH/USD price.
   if (minPrice || maxPrice) {
-    const range: any = {};
-    if (minPrice) range.gte = minPrice;
-    if (maxPrice) range.lte = maxPrice;
-    filter.push({ range: { price: range } });
+    const ethRange: any = {};
+    if (minPrice) ethRange.gte = minPrice;
+    if (maxPrice) ethRange.lte = maxPrice;
+    const byCurrency: any[] = [
+      { bool: { filter: [{ terms: { currency_address: ['', ...ETH_LIKE_CURRENCIES] } }, { range: { price: ethRange } }] } },
+      { bool: { must_not: [{ exists: { field: 'currency_address' } }], filter: [{ range: { price: ethRange } }] } },
+    ];
+    if (ethUsdPrice) {
+      const usdcRange: any = {};
+      if (minPrice) usdcRange.gte = ethWeiToUsdcUnits(minPrice, ethUsdPrice);
+      if (maxPrice) usdcRange.lte = ethWeiToUsdcUnits(maxPrice, ethUsdPrice);
+      byCurrency.push({ bool: { filter: [{ term: { currency_address: USDC_ADDRESS } }, { range: { price: usdcRange } }] } });
+    }
+    filter.push({ bool: { should: byCurrency, minimum_should_match: 1 } });
   }
 
   // Offer filters

@@ -4,6 +4,10 @@ import { ElasticsearchSync } from './elasticsearch-sync';
 import { ActivityHistoryService } from './activity-history';
 import { logger } from '../utils/logger';
 
+// How often to check whether names listed in both ETH and USDC need re-indexing (see
+// ElasticsearchSync.refreshMixedCurrencyListings). ETH/USD prices arrive every 5 minutes.
+const MIXED_CURRENCY_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
+
 interface Change {
   table: string;
   operation: 'INSERT' | 'UPDATE' | 'DELETE';
@@ -16,6 +20,7 @@ export class WALListener {
   private isRunning = false;
   private pool = getPostgresPool();
   private activityHistory: ActivityHistoryService;
+  private mixedCurrencyRefreshTimer: NodeJS.Timeout | null = null;
 
   constructor(private esSync: ElasticsearchSync) {
     this.activityHistory = new ActivityHistoryService();
@@ -30,11 +35,18 @@ export class WALListener {
 
     // Perform bulk sync in background (non-blocking)
     this.performInitialSyncInBackground();
+
+    this.startMixedCurrencyRefresh();
   }
 
   async stop() {
     logger.info('Stopping WAL listener...');
     this.isRunning = false;
+
+    if (this.mixedCurrencyRefreshTimer) {
+      clearInterval(this.mixedCurrencyRefreshTimer);
+      this.mixedCurrencyRefreshTimer = null;
+    }
 
     if (this.client) {
       await this.client.end();
@@ -49,6 +61,22 @@ export class WALListener {
 
     await this.client.connect();
     logger.info('Database client connected for CDC');
+  }
+
+  private startMixedCurrencyRefresh() {
+    let inProgress = false;
+    this.mixedCurrencyRefreshTimer = setInterval(async () => {
+      if (inProgress || !this.isRunning) return;
+      inProgress = true;
+      try {
+        const count = await this.esSync.refreshMixedCurrencyListings();
+        if (count > 0) logger.info(`Re-indexed ${count} names listed in both ETH and USDC after an ETH price move`);
+      } catch (error) {
+        logger.error('Mixed-currency listing refresh failed:', error);
+      } finally {
+        inProgress = false;
+      }
+    }, MIXED_CURRENCY_REFRESH_INTERVAL_MS);
   }
 
   private async performInitialSyncInBackground() {

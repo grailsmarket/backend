@@ -17,7 +17,7 @@
  *   npm run build && node dist/wal-listener/src/scripts/complete-resync-elasticsearch.js
  */
 
-import { getElasticsearchClient, getPostgresPool, config, closeAllConnections, isEthOrWeth, hasEmoji, nameCharacterCount, isNormalizedName, getExpirationState } from '../../../shared/src';
+import { getElasticsearchClient, getPostgresPool, config, closeAllConnections, isEthOrWeth, hasEmoji, nameCharacterCount, isNormalizedName, getExpirationState, sqlListingDisplayOrder } from '../../../shared/src';
 
 const esClient = getElasticsearchClient();
 const pool = getPostgresPool();
@@ -160,7 +160,7 @@ function enrichENSNameData(data: ENSNameRow, ethPriceUsd: number) {
     owner: data.owner_address,
     price: data.listing_price ? parseFloat(data.listing_price) : null,
     price_usd: priceUsd,
-    currency_address: data.listing_currency_address || null,
+    currency_address: data.listing_currency_address?.toLowerCase() || null, // search filters match lowercase
     expiry_date: data.expiry_date,
     registration_date: data.registration_date,
     character_count: nameCharacterCount(name),
@@ -215,7 +215,7 @@ async function processBatch(offset: number, batchSize: number, totalRows: number
       FROM listings
       WHERE listings.ens_name_id = en.id
         AND listings.status = 'active'
-      ORDER BY created_at DESC
+      ORDER BY ${sqlListingDisplayOrder('listings')} -- displayed listing: cheapest first
       LIMIT 1
     ) l ON true
     LEFT JOIN offers o ON o.ens_name_id = en.id

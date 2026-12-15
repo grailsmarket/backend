@@ -1,4 +1,4 @@
-import { getPostgresPool, config, safeNormalize, type AddressRecord, type ContenthashRecord, type ExpiryPhase } from '../../../shared/src';
+import { getPostgresPool, config, safeNormalize, sqlListingDisplayOrder, type AddressRecord, type ContenthashRecord, type ExpiryPhase } from '../../../shared/src';
 import { registrationFields } from './registration-fields';
 
 export { registrationFields };
@@ -175,7 +175,8 @@ export async function buildSearchResults(
         : 'NULL as watchlist_record_id,'}
       ${userId ? `(SELECT address FROM users WHERE id = $${ensNames.length + 1}) as viewer_address,` : ''}
 
-      -- Listing fields (aggregated as JSON array)
+      -- Listing fields (aggregated as JSON array). The displayed listing (cheapest) comes first:
+      -- the frontend shows listings[0], and price sorts and filters use the same listing.
       COALESCE(
         json_agg(
           json_build_object(
@@ -192,7 +193,7 @@ export async function buildSearchResults(
             'broker_address', l.broker_address,
             'broker_fee_bps', l.broker_fee_bps
           )
-          ORDER BY l.created_at DESC
+          ORDER BY ${sqlListingDisplayOrder('l')}
         ) FILTER (WHERE l.id IS NOT NULL),
         '[]'::json
       ) as listings

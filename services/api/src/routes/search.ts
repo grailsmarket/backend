@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { getPostgresPool, getElasticsearchClient, config, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName } from '../../../shared/src';
+import { getPostgresPool, getElasticsearchClient, config, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName, sqlDisplayedListing, sqlDisplayedListingPriceEthWei, getEthUsdPrice } from '../../../shared/src';
 import { buildSearchResults, createUnregisteredPlaceholder, registrationFields, type SearchResult } from '../utils/response-builder';
 import { buildESFilters, buildESSort, calculateMinScore, buildESQuery } from '../utils/elasticsearch-filters';
 import { optionalAuth } from '../middleware/auth';
@@ -361,6 +361,7 @@ export async function searchRoutes(fastify: FastifyInstance) {
       q,
       minPrice,
       maxPrice,
+      ethUsdPrice: minPrice || maxPrice ? await getEthUsdPrice() : null,
       minOffer,
       maxOffer,
       minLength,
@@ -675,15 +676,16 @@ export async function searchRoutes(fastify: FastifyInstance) {
         fastify.log.info(`Added name search condition: ${searchPattern}`);
       }
 
-      // Add price filters (only for listings)
+      // Add price filters (only for listings). minPrice/maxPrice are ETH wei, matched against the
+      // name's displayed listing: the price results show.
       if (minPrice && listingsOnly) {
-        whereConditions.push(`CAST(l.price_wei AS NUMERIC) >= $${paramCount}`);
+        whereConditions.push(`${sqlDisplayedListingPriceEthWei('en.id')} >= $${paramCount}`);
         params.push(minPrice);
         paramCount++;
       }
 
       if (maxPrice && listingsOnly) {
-        whereConditions.push(`CAST(l.price_wei AS NUMERIC) <= $${paramCount}`);
+        whereConditions.push(`${sqlDisplayedListingPriceEthWei('en.id')} <= $${paramCount}`);
         params.push(maxPrice);
         paramCount++;
       }
@@ -1066,8 +1068,9 @@ export async function searchRoutes(fastify: FastifyInstance) {
         // Include (name COLLATE "C") in SELECT to satisfy DISTINCT + ORDER BY requirement
         selectClause = `${hasSpecificClubs ? nameSelect : 'DISTINCT en.name'}, (${nameCol} COLLATE "C") as name_sort, COALESCE(array_length(en.clubs, 1), 0) as sort_value`;
       } else if (sortBy === 'price') {
-        // Use a subquery to get the max price for each name to avoid DISTINCT issues
-        selectClause = `${nameSelect}, (SELECT MAX(CAST(price_wei AS NUMERIC)) FROM listings WHERE ens_name_id = en.id AND status = 'active') as sort_value`;
+        // A subquery gives one value per name (no DISTINCT issues): the price of its displayed
+        // (cheapest) listing, which results show first (listings[0]) and Elasticsearch indexes
+        selectClause = `${nameSelect}, ${sqlDisplayedListingPriceEthWei('en.id')} as sort_value`;
       } else if (sortBy === 'offer') {
         selectClause = `${hasSpecificClubs ? nameSelect : 'DISTINCT en.name'}, CAST(en.highest_offer_wei AS NUMERIC) as offer_sort`;
       } else if (sortBy === 'listing_date') {
@@ -1088,17 +1091,20 @@ export async function searchRoutes(fastify: FastifyInstance) {
       let dataQuery: string;
       if (uniqueSellerEnabled && listingsOnly) {
         // When uniqueSeller is enabled, get only the most recent listing per seller
-        // Using ROW_NUMBER() to rank listings per seller, then filter to rn=1
+        // Using ROW_NUMBER() to rank listings per seller, then filter to rn=1. A price sort uses
+        // the name's displayed (cheapest) listing, the price results show, not the seller's.
+        // With a club filter, results are built from is_registered (unregistered club members
+        // become placeholders); every row here joins ens_names, so all are registered.
         dataQuery = `
           WITH ranked_listings AS (
-            SELECT en.name, l.seller_address, l.created_at, l.expires_at, l.price_wei,
+            SELECT en.name, l.seller_address, l.created_at, l.expires_at,
                    en.expiry_date, en.registration_date, en.creation_date, en.last_sale_date, en.last_sale_price_usd,
                    en.view_count, en.highest_offer_wei, en.clubs, en.id as ens_name_id,
                    ROW_NUMBER() OVER (PARTITION BY l.seller_address ORDER BY l.created_at DESC) as rn
             FROM ${hasSpecificClubs ? clubFromWithListings : 'listings l JOIN ens_names en ON l.ens_name_id = en.id'}
             WHERE ${whereClause}
           )
-          SELECT name${sortBy === 'price' ? ', CAST(price_wei AS NUMERIC) as sort_value' : sortBy === 'watchers_count' ? ', COALESCE(wc.watchers_count, 0) as sort_value' : sortBy === 'view_count' ? ', COALESCE(view_count, 0) as sort_value' : sortBy === 'last_sale_price' ? ', last_sale_price_usd' : sortBy === 'expiry_date' ? ', expiry_date' : sortBy === 'registration_date' ? ', registration_date' : sortBy === 'creation_date' ? ', creation_date' : sortBy === 'last_sale_date' ? ', last_sale_date' : sortBy === 'listing_date' ? ', created_at as sort_value' : sortBy === 'listing_expiry' ? ', expires_at as sort_value' : sortBy === 'character_count' ? ", LENGTH(REPLACE(name, '.eth', '')) as sort_value" : sortBy === 'clubs_count' ? ', COALESCE(array_length(clubs, 1), 0) as sort_value' : sortBy === 'offer' ? ', CAST(highest_offer_wei AS NUMERIC) as offer_sort' : sortBy === 'ranking' ? ', cm_rank.rank as sort_value' : ', created_at'}
+          SELECT name${hasSpecificClubs ? ', TRUE AS is_registered' : ''}${sortBy === 'price' ? `, ${sqlDisplayedListingPriceEthWei('ranked_listings.ens_name_id')} as sort_value` : sortBy === 'watchers_count' ? ', COALESCE(wc.watchers_count, 0) as sort_value' : sortBy === 'view_count' ? ', COALESCE(view_count, 0) as sort_value' : sortBy === 'last_sale_price' ? ', last_sale_price_usd' : sortBy === 'expiry_date' ? ', expiry_date' : sortBy === 'registration_date' ? ', registration_date' : sortBy === 'creation_date' ? ', creation_date' : sortBy === 'last_sale_date' ? ', last_sale_date' : sortBy === 'listing_date' ? ', created_at as sort_value' : sortBy === 'listing_expiry' ? ', expires_at as sort_value' : sortBy === 'character_count' ? ", LENGTH(REPLACE(name, '.eth', '')) as sort_value" : sortBy === 'clubs_count' ? ', COALESCE(array_length(clubs, 1), 0) as sort_value' : sortBy === 'offer' ? ', CAST(highest_offer_wei AS NUMERIC) as offer_sort' : sortBy === 'ranking' ? ', cm_rank.rank as sort_value' : ', created_at'}
           FROM ranked_listings
           ${sortBy === 'watchers_count' ? 'LEFT JOIN (SELECT ens_name_id, COUNT(DISTINCT user_id) as watchers_count FROM watchlist GROUP BY ens_name_id) wc ON wc.ens_name_id = ranked_listings.ens_name_id' : ''}
           ${sortBy === 'ranking' ? rankingJoin.replace('en.name', 'ranked_listings.name') : ''}
@@ -1507,6 +1513,7 @@ export async function searchRoutes(fastify: FastifyInstance) {
             // All supported filters
             minPrice: filters.minPrice,
             maxPrice: filters.maxPrice,
+            ethUsdPrice: filters.minPrice || filters.maxPrice ? await getEthUsdPrice() : null,
             minOffer: filters.minOffer,
             maxOffer: filters.maxOffer,
             minLength: filters.minLength,
@@ -1669,14 +1676,14 @@ export async function searchRoutes(fastify: FastifyInstance) {
           paramCount++;
         }
 
-        // Price filters
+        // Price filters (ETH wei), matched against the name's displayed listing
         if (filters.minPrice) {
-          whereConditions.push(`l.price_wei >= $${paramCount}`);
+          whereConditions.push(`${sqlDisplayedListingPriceEthWei('en.id')} >= $${paramCount}`);
           params.push(filters.minPrice);
           paramCount++;
         }
         if (filters.maxPrice) {
-          whereConditions.push(`l.price_wei <= $${paramCount}`);
+          whereConditions.push(`${sqlDisplayedListingPriceEthWei('en.id')} <= $${paramCount}`);
           params.push(filters.maxPrice);
           paramCount++;
         }
@@ -1763,38 +1770,42 @@ export async function searchRoutes(fastify: FastifyInstance) {
           whereConditions.push(`en.last_sale_date IS NULL`);
         }
 
-        // Build sort clause
+        // Build sort clause. The data query selects DISTINCT names, and Postgres only orders a
+        // SELECT DISTINCT by expressions in its select list ("for SELECT DISTINCT, ORDER BY
+        // expressions must appear in select list"), so each sort selects its value as sort_value.
+        // Listing sorts use the name's displayed listing, one value per name.
+        let sortValue: string | null = null;
         let orderBy = 'en.name ASC';
         if (sortBy) {
           const order = sortOrder === 'asc' ? 'ASC' : 'DESC';
           const nullsLast = sortOrder === 'asc' ? 'NULLS LAST' : 'NULLS FIRST';
           switch (sortBy) {
             case 'price':
-              orderBy = `l.price_wei ${order} ${nullsLast}, en.name ASC`;
+              // Unlisted names go last in both directions, as in GET /search
+              sortValue = sqlDisplayedListingPriceEthWei('en.id');
+              orderBy = `sort_value ${order} NULLS LAST, en.name ASC`;
               break;
             case 'expiry_date':
-              orderBy = `en.expiry_date ${order} ${nullsLast}, en.name ASC`;
-              break;
             case 'registration_date':
-              orderBy = `en.registration_date ${order} ${nullsLast}, en.name ASC`;
-              break;
             case 'creation_date':
-              orderBy = `en.creation_date ${order} ${nullsLast}, en.name ASC`;
-              break;
             case 'last_sale_date':
-              orderBy = `en.last_sale_date ${order} ${nullsLast}, en.name ASC`;
+              sortValue = `en.${sortBy}`;
+              orderBy = `sort_value ${order} ${nullsLast}, en.name ASC`;
               break;
             case 'character_count':
-              orderBy = `LENGTH(REPLACE(en.name, '.eth', '')) ${order}, en.name ASC`;
+              sortValue = `LENGTH(REPLACE(en.name, '.eth', ''))`;
+              orderBy = `sort_value ${order}, en.name ASC`;
               break;
             case 'watchers_count':
               orderBy = `watchers_count ${order} ${nullsLast}, en.name ASC`;
               break;
             case 'listing_date':
-              orderBy = `l.created_at ${order} NULLS LAST, en.name ASC`;
+              sortValue = sqlDisplayedListing('en.id', l => `${l}.created_at`);
+              orderBy = `sort_value ${order} NULLS LAST, en.name ASC`;
               break;
             case 'listing_expiry':
-              orderBy = `l.expires_at ${order} NULLS LAST, en.name ASC`;
+              sortValue = sqlDisplayedListing('en.id', l => `${l}.expires_at`);
+              orderBy = `sort_value ${order} NULLS LAST, en.name ASC`;
               break;
             case 'alphabetical':
               orderBy = `en.name ${order}`;
@@ -1817,6 +1828,7 @@ export async function searchRoutes(fastify: FastifyInstance) {
         const dataQuery = `
           SELECT DISTINCT en.name,
             COALESCE(wc.watchers_count, 0) as watchers_count
+            ${sortValue ? `, ${sortValue} as sort_value` : ''}
           FROM ens_names en
           LEFT JOIN listings l ON l.ens_name_id = en.id AND l.status = 'active'
           LEFT JOIN (SELECT ens_name_id, COUNT(DISTINCT user_id) as watchers_count FROM watchlist GROUP BY ens_name_id) wc ON wc.ens_name_id = en.id

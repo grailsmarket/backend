@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { getPostgresPool, getElasticsearchClient, type APIResponse, ensNameIdForName } from '../../../shared/src';
+import { getPostgresPool, getElasticsearchClient, type APIResponse, ensNameIdForName, getEthUsdPrice } from '../../../shared/src';
 import { buildSearchResults } from '../utils/response-builder';
 import { buildESFilters, buildESSort } from '../utils/elasticsearch-filters';
 import { optionalAuth } from '../middleware/auth';
@@ -192,6 +192,7 @@ export async function aiSearchRoutes(fastify: FastifyInstance) {
 
       const filterOptions = {
         minPrice, maxPrice, minOffer, maxOffer, minLength, maxLength,
+        ethUsdPrice: minPrice || maxPrice ? await getEthUsdPrice() : null,
         hasEmoji, hasNumbers, digits, letters, emoji, repeatingChars,
         contains, startsWith, endsWith, doesNotContain, doesNotStartWith, doesNotEndWith,
         listed, showListings, showUnlisted, hasOffer,
@@ -487,6 +488,7 @@ export async function aiRelatedSearchRoutes(fastify: FastifyInstance) {
 
       const filterOptions = {
         minPrice, maxPrice, minOffer, maxOffer, minLength, maxLength,
+        ethUsdPrice: minPrice || maxPrice ? await getEthUsdPrice() : null,
         hasEmoji, hasNumbers, digits, letters, emoji, repeatingChars,
         contains, startsWith, endsWith, doesNotContain, doesNotStartWith, doesNotEndWith,
         listed, showListings, showUnlisted, hasOffer,

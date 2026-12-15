@@ -1,5 +1,5 @@
 #!/usr/bin/env tsx
-import { getPostgresPool, getElasticsearchClient, closeAllConnections } from '../../../shared/src';
+import { getPostgresPool, getElasticsearchClient, closeAllConnections, sqlListingDisplayOrder } from '../../../shared/src';
 
 const pool = getPostgresPool();
 const es = getElasticsearchClient();
@@ -45,7 +45,7 @@ async function main() {
         SELECT * FROM listings
         WHERE listings.ens_name_id = en.id
         AND listings.status = 'active'
-        ORDER BY created_at DESC
+        ORDER BY ${sqlListingDisplayOrder('listings')} -- the listing ES indexes
         LIMIT 1
       ) l ON true
       WHERE en.id = ANY($1)
