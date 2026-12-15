@@ -1999,6 +1999,11 @@ export class ENSIndexer {
     // are stored with the namehash as token_id. We need to resolve the name
     // first and then update by name to handle both wrapped and unwrapped names.
 
+    // Both updates below only touch v1 rows (ens_version = 1). An ENSv2 row shows the
+    // ETHRegistry expiry, which the ENSv2 indexer maintains. A v1 NameRenewed can still reach
+    // a v2 row: a name renewed through ETHRenewerV1 and migrated a few blocks later, when this
+    // indexer trails the ENSv2 one. Writing the v1 expiry there would roll the v2 expiry back.
+
     // First, try to resolve the name from The Graph using the labelhash
     const { data: resolvedData, rejected } = await this.resolveTokenName(tokenIdStr, 'NameRenewed');
     if (rejected) return;
@@ -2015,6 +2020,7 @@ export class ENSIndexer {
         UPDATE ens_names
         SET expiry_date = $1, updated_at = NOW()
         WHERE name = $2
+          AND ens_version = 1
       `;
       updateResult = await this.pool.query(updateQuery, [expiryDate, nameForTx]);
     } else {
@@ -2027,12 +2033,16 @@ export class ENSIndexer {
         UPDATE ens_names
         SET expiry_date = $1, updated_at = NOW()
         WHERE token_id = $2
+          AND ens_version = 1
       `;
       updateResult = await this.pool.query(updateQuery, [expiryDate, tokenIdStr]);
     }
 
     if (updateResult.rowCount === 0) {
-      logger.warn(`NameRenewed: no rows updated for token ${tokenIdStr}${nameForTx ? ` (${nameForTx})` : ''}`);
+      logger.warn(
+        `NameRenewed: no rows updated for token ${tokenIdStr}${nameForTx ? ` (${nameForTx})` : ''} ` +
+          '(no v1 row; an ENSv2 row keeps its ETHRegistry expiry)'
+      );
     } else {
       logger.info(`NameRenewed: updated expiry for ${nameForTx || `token ${tokenIdStr}`} to ${expiryDate.toISOString()}`);
     }
