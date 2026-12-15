@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { getPostgresPool, type APIResponse, type Offer, validateFeeInOrder, ensNameIdForName } from '../../../shared/src';
+import { getPostgresPool, type APIResponse, type Offer, validateFeeInOrder, ensNameIdForName, sqlOfferDisplayOrder } from '../../../shared/src';
 import { checkOrderForName } from '../services/ensv2-orders';
 import { getNameRefById, verifyOfferOrder } from '../services/order-verification';
 import { requireAuth, optionalAuth } from '../middleware/auth';
@@ -231,7 +231,7 @@ export async function offersRoutes(fastify: FastifyInstance) {
       JOIN ens_names e ON o.ens_name_id = e.id
       WHERE o.ens_name_id = $1
       ${status ? 'AND o.status = $4' : ''}
-      ORDER BY o.offer_amount_wei DESC, o.created_at DESC
+      ORDER BY ${sqlOfferDisplayOrder('o')}
       LIMIT $2 OFFSET $3
     `;
 
