@@ -35,7 +35,7 @@ The WAL Listener service monitors PostgreSQL database changes in real-time and s
 - **ens_names Changes**:
   - INSERT/UPDATE: Syncs to Elasticsearch with derived fields
   - Calculates: character_count, has_numbers, has_emoji, is_expired, days_until_expiry, clubs
-  - Joins with listings for price data
+  - Joins with listings for price data: the name's displayed listing (cheapest first, `sqlListingDisplayOrder` in shared), the one search results show
 - **listings Changes**:
   - INSERT/UPDATE: Updates price and listing data in ES document
   - DELETE: Removes price from ES document

@@ -1,14 +1,19 @@
 /**
- * Listing prices in one unit (ETH wei) across currencies.
+ * Listing prices in one unit (ETH wei), and which listing represents a name.
  *
  * listings.price_wei is in the listing currency's smallest unit: 18 decimals for ETH/WETH,
- * 6 for USDC. Comparing it raw puts a $1M USDC listing (1e12) below 0.003 ETH (3e15).
- * Search filters (minPrice/maxPrice, sent as ETH wei) and price sorts compare these values instead.
- * USDC converts at the latest ETH/USD price, as Elasticsearch's price_usd does
- * (wal-listener calculatePriceUsd). Other currencies have no ETH value.
+ * 6 for USDC. Compared raw, a $1M USDC listing (1e12) is below 0.003 ETH (3e15), so prices are
+ * compared in ETH wei: USDC converts at the latest ETH/USD price in price_feeds, as the
+ * wal-listener's price_usd does. Other currencies have no ETH value.
+ *
+ * A name with several active listings is shown, sorted and price-filtered by its displayed
+ * listing: the cheapest, then a Grails listing over others at the same price (as the name page
+ * orders them), then the newest. Search results list it first (listings[0]) and Elasticsearch
+ * indexes it.
  */
 
-import { getPostgresPool, config, CURRENCY_ADDRESSES } from '../../../shared/src';
+import { config, CURRENCY_ADDRESSES } from '../config';
+import { getPostgresPool } from '../db/client';
 
 /** Currencies whose price_wei is already ETH wei. */
 export const ETH_LIKE_CURRENCIES = [CURRENCY_ADDRESSES.ETH, CURRENCY_ADDRESSES.WETH].map(a => a.toLowerCase());
@@ -19,7 +24,7 @@ const USDC_TO_WEI_SCALE = 1e12;
 const LATEST_ETH_USD_SQL = `SELECT price FROM price_feeds WHERE token_symbol = 'ETH' AND quote_currency = 'USD' ORDER BY timestamp DESC LIMIT 1`;
 
 /**
- * SQL expression for the listing row `alias` priced in ETH wei. NULL for currencies other than
+ * SQL expression for the listings row `alias` priced in ETH wei. NULL for currencies other than
  * ETH/WETH/USDC (and for USDC when there is no ETH/USD price): such listings sort last and match
  * no price filter. A NULL or empty currency_address counts as ETH, as in the wal-listener.
  */
@@ -33,12 +38,22 @@ export function sqlListingPriceEthWei(alias: string): string {
   END)`;
 }
 
+/** ORDER BY terms that put a name's displayed listing first among its listings rows `alias`. */
+export function sqlListingDisplayOrder(alias: string): string {
+  return `${sqlListingPriceEthWei(alias)} ASC NULLS LAST, CASE WHEN ${alias}.source = 'grails' THEN 0 ELSE 1 END, ${alias}.created_at DESC`;
+}
+
 /**
- * SQL subquery for the ETH wei price of a name's most recent active listing: the listing search
- * results show first (listings[0]) and the one Elasticsearch indexes. NULL when unlisted.
+ * SQL subquery for `select(alias)` over a name's displayed active listing, for the name whose
+ * id is `ensNameIdExpr`. NULL when the name has no active listing.
  */
-export function sqlLatestListingPriceEthWei(ensNameIdExpr: string): string {
-  return `(SELECT ${sqlListingPriceEthWei('pl')} FROM listings pl WHERE pl.ens_name_id = ${ensNameIdExpr} AND pl.status = 'active' ORDER BY pl.created_at DESC LIMIT 1)`;
+export function sqlDisplayedListing(ensNameIdExpr: string, select: (alias: string) => string): string {
+  return `(SELECT ${select('pl')} FROM listings pl WHERE pl.ens_name_id = ${ensNameIdExpr} AND pl.status = 'active' ORDER BY ${sqlListingDisplayOrder('pl')} LIMIT 1)`;
+}
+
+/** SQL subquery for the ETH wei price of a name's displayed (cheapest) listing. */
+export function sqlDisplayedListingPriceEthWei(ensNameIdExpr: string): string {
+  return sqlDisplayedListing(ensNameIdExpr, sqlListingPriceEthWei);
 }
 
 /** Converts an ETH wei amount to USDC's smallest unit at `ethUsdPrice`. */

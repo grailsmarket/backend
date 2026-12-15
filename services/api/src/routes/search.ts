@@ -1,8 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { getPostgresPool, getElasticsearchClient, config, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName } from '../../../shared/src';
+import { getPostgresPool, getElasticsearchClient, config, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName, sqlListingPriceEthWei, sqlDisplayedListing, sqlDisplayedListingPriceEthWei, getEthUsdPrice } from '../../../shared/src';
 import { buildSearchResults, createUnregisteredPlaceholder, registrationFields, type SearchResult } from '../utils/response-builder';
 import { buildESFilters, buildESSort, calculateMinScore, buildESQuery } from '../utils/elasticsearch-filters';
-import { sqlListingPriceEthWei, sqlLatestListingPriceEthWei, getEthUsdPrice } from '../utils/listing-price';
 import { optionalAuth } from '../middleware/auth';
 import { getNonNormalizedNames } from '../services/non-normalized-names';
 import { fetchExportData, exportRowsToCSV, CSV_HEADERS, MAX_EXPORT_ROWS } from '../utils/csv-export';
@@ -677,15 +676,16 @@ export async function searchRoutes(fastify: FastifyInstance) {
         fastify.log.info(`Added name search condition: ${searchPattern}`);
       }
 
-      // Add price filters (only for listings). minPrice/maxPrice are ETH wei.
+      // Add price filters (only for listings). minPrice/maxPrice are ETH wei, matched against the
+      // name's displayed listing: the price results show.
       if (minPrice && listingsOnly) {
-        whereConditions.push(`${sqlListingPriceEthWei('l')} >= $${paramCount}`);
+        whereConditions.push(`${sqlDisplayedListingPriceEthWei('en.id')} >= $${paramCount}`);
         params.push(minPrice);
         paramCount++;
       }
 
       if (maxPrice && listingsOnly) {
-        whereConditions.push(`${sqlListingPriceEthWei('l')} <= $${paramCount}`);
+        whereConditions.push(`${sqlDisplayedListingPriceEthWei('en.id')} <= $${paramCount}`);
         params.push(maxPrice);
         paramCount++;
       }
@@ -1068,9 +1068,9 @@ export async function searchRoutes(fastify: FastifyInstance) {
         // Include (name COLLATE "C") in SELECT to satisfy DISTINCT + ORDER BY requirement
         selectClause = `${hasSpecificClubs ? nameSelect : 'DISTINCT en.name'}, (${nameCol} COLLATE "C") as name_sort, COALESCE(array_length(en.clubs, 1), 0) as sort_value`;
       } else if (sortBy === 'price') {
-        // A subquery gives one value per name (no DISTINCT issues): the price of its most recent
-        // listing, which results show first (listings[0]) and Elasticsearch indexes
-        selectClause = `${nameSelect}, ${sqlLatestListingPriceEthWei('en.id')} as sort_value`;
+        // A subquery gives one value per name (no DISTINCT issues): the price of its displayed
+        // (cheapest) listing, which results show first (listings[0]) and Elasticsearch indexes
+        selectClause = `${nameSelect}, ${sqlDisplayedListingPriceEthWei('en.id')} as sort_value`;
       } else if (sortBy === 'offer') {
         selectClause = `${hasSpecificClubs ? nameSelect : 'DISTINCT en.name'}, CAST(en.highest_offer_wei AS NUMERIC) as offer_sort`;
       } else if (sortBy === 'listing_date') {
@@ -1673,14 +1673,14 @@ export async function searchRoutes(fastify: FastifyInstance) {
           paramCount++;
         }
 
-        // Price filters (ETH wei)
+        // Price filters (ETH wei), matched against the name's displayed listing
         if (filters.minPrice) {
-          whereConditions.push(`${sqlListingPriceEthWei('l')} >= $${paramCount}`);
+          whereConditions.push(`${sqlDisplayedListingPriceEthWei('en.id')} >= $${paramCount}`);
           params.push(filters.minPrice);
           paramCount++;
         }
         if (filters.maxPrice) {
-          whereConditions.push(`${sqlListingPriceEthWei('l')} <= $${paramCount}`);
+          whereConditions.push(`${sqlDisplayedListingPriceEthWei('en.id')} <= $${paramCount}`);
           params.push(filters.maxPrice);
           paramCount++;
         }
@@ -1767,40 +1767,42 @@ export async function searchRoutes(fastify: FastifyInstance) {
           whereConditions.push(`en.last_sale_date IS NULL`);
         }
 
-        // Build sort clause
+        // Build sort clause. The data query selects DISTINCT names, and Postgres only orders a
+        // SELECT DISTINCT by expressions in its select list ("for SELECT DISTINCT, ORDER BY
+        // expressions must appear in select list"), so each sort selects its value as sort_value.
+        // Listing sorts use the name's displayed listing, one value per name.
+        let sortValue: string | null = null;
         let orderBy = 'en.name ASC';
         if (sortBy) {
           const order = sortOrder === 'asc' ? 'ASC' : 'DESC';
           const nullsLast = sortOrder === 'asc' ? 'NULLS LAST' : 'NULLS FIRST';
           switch (sortBy) {
             case 'price':
-              // price_sort is selected in the data query: SELECT DISTINCT can only order by
-              // selected columns. Unlisted names go last in both directions, as in GET /search.
-              orderBy = `price_sort ${order} NULLS LAST, en.name ASC`;
+              // Unlisted names go last in both directions, as in GET /search
+              sortValue = sqlDisplayedListingPriceEthWei('en.id');
+              orderBy = `sort_value ${order} NULLS LAST, en.name ASC`;
               break;
             case 'expiry_date':
-              orderBy = `en.expiry_date ${order} ${nullsLast}, en.name ASC`;
-              break;
             case 'registration_date':
-              orderBy = `en.registration_date ${order} ${nullsLast}, en.name ASC`;
-              break;
             case 'creation_date':
-              orderBy = `en.creation_date ${order} ${nullsLast}, en.name ASC`;
-              break;
             case 'last_sale_date':
-              orderBy = `en.last_sale_date ${order} ${nullsLast}, en.name ASC`;
+              sortValue = `en.${sortBy}`;
+              orderBy = `sort_value ${order} ${nullsLast}, en.name ASC`;
               break;
             case 'character_count':
-              orderBy = `LENGTH(REPLACE(en.name, '.eth', '')) ${order}, en.name ASC`;
+              sortValue = `LENGTH(REPLACE(en.name, '.eth', ''))`;
+              orderBy = `sort_value ${order}, en.name ASC`;
               break;
             case 'watchers_count':
               orderBy = `watchers_count ${order} ${nullsLast}, en.name ASC`;
               break;
             case 'listing_date':
-              orderBy = `l.created_at ${order} NULLS LAST, en.name ASC`;
+              sortValue = sqlDisplayedListing('en.id', l => `${l}.created_at`);
+              orderBy = `sort_value ${order} NULLS LAST, en.name ASC`;
               break;
             case 'listing_expiry':
-              orderBy = `l.expires_at ${order} NULLS LAST, en.name ASC`;
+              sortValue = sqlDisplayedListing('en.id', l => `${l}.expires_at`);
+              orderBy = `sort_value ${order} NULLS LAST, en.name ASC`;
               break;
             case 'alphabetical':
               orderBy = `en.name ${order}`;
@@ -1823,7 +1825,7 @@ export async function searchRoutes(fastify: FastifyInstance) {
         const dataQuery = `
           SELECT DISTINCT en.name,
             COALESCE(wc.watchers_count, 0) as watchers_count
-            ${sortBy === 'price' ? `, ${sqlLatestListingPriceEthWei('en.id')} as price_sort` : ''}
+            ${sortValue ? `, ${sortValue} as sort_value` : ''}
           FROM ens_names en
           LEFT JOIN listings l ON l.ens_name_id = en.id AND l.status = 'active'
           LEFT JOIN (SELECT ens_name_id, COUNT(DISTINCT user_id) as watchers_count FROM watchlist GROUP BY ens_name_id) wc ON wc.ens_name_id = en.id

@@ -476,8 +476,8 @@ Event-type, platform, price, and watchlist filters are independent — all must 
 |--------|------|-------------|-----------------|
 | `showListings` | boolean | Only names with active listings | `listings[]` has item with `status='active'` |
 | `showUnlisted` | boolean | Only names without active listings | `listings[]` empty or no active status |
-| `minPrice` | string | Minimum price (ETH wei) | Listing price in ETH >= value (see below) |
-| `maxPrice` | string | Maximum price (ETH wei) | Listing price in ETH <= value (see below) |
+| `minPrice` | string | Minimum price (ETH wei) | Displayed listing's price in ETH >= value (see below) |
+| `maxPrice` | string | Maximum price (ETH wei) | Displayed listing's price in ETH <= value (see below) |
 | `minLength` | number | Minimum name length (excl. .eth) | Label length >= value |
 | `maxLength` | number | Maximum name length (excl. .eth) | Label length <= value |
 | `hasNumbers` | boolean | Contains/excludes digits | Name matches/doesn't match `/\d/` |
@@ -497,14 +497,16 @@ Event-type, platform, price, and watchlist filters are independent — all must 
 
 | Value | Description |
 |-------|-------------|
-| `price` | Sort by the price of the name's most recent listing (the one results show first), in a common unit (see below) |
+| `price` | Sort by the price of the name's displayed (cheapest) listing, in a common unit (see below) |
 | `expiry_date` | Sort by expiration date |
 | `registration_date` | Sort by registration date |
 | `last_sale_date` | Sort by last sale date |
 | `character_count` | Sort by name length |
 | `watchers_count` | Sort by watcher count |
 
-Listing prices are stored in the currency's smallest unit (`price_wei`: 18 decimals for ETH/WETH, 6 for USDC), so `/search` never compares them raw. Its price filters and sorts convert USDC at the latest ETH/USD price (`price_feeds`): PostgreSQL paths through `sqlListingPriceEthWei` in `src/utils/listing-price.ts`, Elasticsearch through a per-currency range on `price` and the `price_usd` sort field. Listings in other currencies match no price filter and sort last.
+Listing prices are stored in the currency's smallest unit (`price_wei`: 18 decimals for ETH/WETH, 6 for USDC), so `/search` never compares them raw: USDC converts to ETH at the latest ETH/USD price (`price_feeds`). Listings in other currencies match no price filter and sort last.
+
+A name with several active listings is represented by its **displayed listing**: the cheapest, then a Grails listing over others at the same price, then the newest. Search results return it first (`listings[0]`, which the app shows), price sorts and filters use it, and the wal-listener indexes it into Elasticsearch (`price`, `price_usd`, `currency_address`, `listing_created_at`, `listing_expires_at`). The rule is `sqlListingDisplayOrder` in `services/shared/src/utils/listing-price.ts`; Elasticsearch price filters use a per-currency range on `price`.
 
 ### Example Requests
 

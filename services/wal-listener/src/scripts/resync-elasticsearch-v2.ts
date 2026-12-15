@@ -26,7 +26,7 @@
  *   npx tsx src/scripts/resync-elasticsearch-v2.ts --from 500000 # Start from specific ID
  */
 
-import { getElasticsearchClient, getPostgresPool, config, closeAllConnections, isEthOrWeth, hasEmoji, nameCharacterCount, isNormalizedName, getExpirationState } from '../../../shared/src';
+import { getElasticsearchClient, getPostgresPool, config, closeAllConnections, isEthOrWeth, hasEmoji, nameCharacterCount, isNormalizedName, getExpirationState, sqlListingDisplayOrder } from '../../../shared/src';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -134,7 +134,7 @@ async function loadActiveListings(): Promise<Map<number, ListingData>> {
       ens_name_id, price_wei, currency_address, status, created_at, expires_at
     FROM listings
     WHERE status = 'active'
-    ORDER BY ens_name_id, created_at DESC
+    ORDER BY ens_name_id, ${sqlListingDisplayOrder('listings')} -- displayed listing: cheapest first
   `);
 
   const map = new Map<number, ListingData>();

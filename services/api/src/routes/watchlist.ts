@@ -1,10 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { getPostgresPool, type APIResponse, getElasticsearchClient, sqlExpiryPhase, ensNameIdForName } from '../../../shared/src';
+import { getPostgresPool, type APIResponse, getElasticsearchClient, sqlExpiryPhase, ensNameIdForName, getEthUsdPrice, sqlDisplayedListingPriceEthWei } from '../../../shared/src';
 import { requireAuth } from '../middleware/auth';
 import { buildSearchResults } from '../utils/response-builder';
 import { buildESQuery } from '../utils/elasticsearch-filters';
-import { getEthUsdPrice } from '../utils/listing-price';
 import { fetchExportData, exportRowsToCSV, CSV_HEADERS, MAX_EXPORT_ROWS } from '../utils/csv-export';
 
 const AddToWatchlistSchema = z.object({
@@ -1393,13 +1392,14 @@ export async function watchlistRoutes(fastify: FastifyInstance) {
           whereConditions.push(`(en.highest_offer_wei IS NULL OR CAST(en.highest_offer_wei AS NUMERIC) <= 0)`);
         }
 
+        // Price filters (ETH wei), matched against the name's displayed listing
         if (filters.minPrice) {
-          whereConditions.push(`CAST(l.price_wei AS NUMERIC) >= $${paramCount}`);
+          whereConditions.push(`${sqlDisplayedListingPriceEthWei('en.id')} >= $${paramCount}`);
           params.push(filters.minPrice);
           paramCount++;
         }
         if (filters.maxPrice) {
-          whereConditions.push(`CAST(l.price_wei AS NUMERIC) <= $${paramCount}`);
+          whereConditions.push(`${sqlDisplayedListingPriceEthWei('en.id')} <= $${paramCount}`);
           params.push(filters.maxPrice);
           paramCount++;
         }

@@ -3,8 +3,7 @@
  * Used by both /search and /watchlist/search endpoints
  */
 
-import { esExpiryPhaseQuery, esWithinGracePeriodQuery } from '../../../shared/src';
-import { ETH_LIKE_CURRENCIES, USDC_ADDRESS, ethWeiToUsdcUnits } from './listing-price';
+import { esExpiryPhaseQuery, esWithinGracePeriodQuery, ETH_LIKE_CURRENCIES, USDC_ADDRESS, ethWeiToUsdcUnits } from '../../../shared/src';
 
 export interface ESFilterOptions {
   // Search query

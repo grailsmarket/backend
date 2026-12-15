@@ -1,8 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { getPostgresPool, getElasticsearchClient, type APIResponse, ensNameIdForName } from '../../../shared/src';
+import { getPostgresPool, getElasticsearchClient, type APIResponse, ensNameIdForName, getEthUsdPrice } from '../../../shared/src';
 import { buildSearchResults } from '../utils/response-builder';
 import { buildESFilters, buildESSort } from '../utils/elasticsearch-filters';
-import { getEthUsdPrice } from '../utils/listing-price';
 import { optionalAuth } from '../middleware/auth';
 import { cacheHandler } from '../middleware/cache';
 import { generateSemanticExpansions, generateSimilarNames, OPENAI_MODEL_NAME } from '../services/openai';

@@ -1,4 +1,4 @@
-import { getElasticsearchClient, getPostgresPool, config, isEthOrWeth, hasEmoji, nameCharacterCount, isNormalizedName, getExpirationState } from '../../../shared/src';
+import { getElasticsearchClient, getPostgresPool, config, isEthOrWeth, hasEmoji, nameCharacterCount, isNormalizedName, getExpirationState, sqlListingDisplayOrder } from '../../../shared/src';
 import { logger } from '../utils/logger';
 
 // Currency constants
@@ -231,10 +231,11 @@ export class ElasticsearchSync {
           (gm.metrics->>'avgCpc')::float as google_avg_cpc
         FROM ens_names en
         LEFT JOIN LATERAL (
+          -- The name's displayed listing (cheapest first), the one search results show
           SELECT * FROM listings
           WHERE listings.ens_name_id = en.id
           AND listings.status = 'active'
-          ORDER BY created_at DESC
+          ORDER BY ${sqlListingDisplayOrder('listings')}
           LIMIT 1
         ) l ON true
         LEFT JOIN google_metrics gm ON gm.name = REPLACE(en.name, '.eth', '') AND gm.status = 'success' AND gm.expires_at > NOW()
@@ -322,11 +323,12 @@ export class ElasticsearchSync {
             SELECT * FROM ens_names WHERE id > $1 ORDER BY id LIMIT $2
           ) en
           LEFT JOIN LATERAL (
+            -- The name's displayed listing (cheapest first), the one search results show
             SELECT price_wei, currency_address, status, created_at, expires_at
             FROM listings
             WHERE listings.ens_name_id = en.id
             AND listings.status = 'active'
-            ORDER BY created_at DESC
+            ORDER BY ${sqlListingDisplayOrder('listings')}
             LIMIT 1
           ) l ON true
           LEFT JOIN LATERAL (
