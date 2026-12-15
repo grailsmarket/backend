@@ -4,6 +4,7 @@ import { getPostgresPool, type APIResponse, getElasticsearchClient, sqlExpiryPha
 import { requireAuth } from '../middleware/auth';
 import { buildSearchResults } from '../utils/response-builder';
 import { buildESQuery } from '../utils/elasticsearch-filters';
+import { getEthUsdPrice } from '../utils/listing-price';
 import { fetchExportData, exportRowsToCSV, CSV_HEADERS, MAX_EXPORT_ROWS } from '../utils/csv-export';
 
 const AddToWatchlistSchema = z.object({
@@ -1672,6 +1673,7 @@ export async function watchlistRoutes(fastify: FastifyInstance) {
           // All supported filters
           minPrice: filters.minPrice,
           maxPrice: filters.maxPrice,
+          ethUsdPrice: filters.minPrice || filters.maxPrice ? await getEthUsdPrice() : null,
           minLength: filters.minLength,
           maxLength: filters.maxLength,
           hasNumbers: filters.hasNumbers,

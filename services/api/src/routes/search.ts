@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
-import { getPostgresPool, getElasticsearchClient, config, CURRENCY_ADDRESSES, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName } from '../../../shared/src';
+import { getPostgresPool, getElasticsearchClient, config, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName } from '../../../shared/src';
 import { buildSearchResults, createUnregisteredPlaceholder, registrationFields, type SearchResult } from '../utils/response-builder';
 import { buildESFilters, buildESSort, calculateMinScore, buildESQuery } from '../utils/elasticsearch-filters';
+import { sqlListingPriceEthWei, sqlLatestListingPriceEthWei, getEthUsdPrice } from '../utils/listing-price';
 import { optionalAuth } from '../middleware/auth';
 import { getNonNormalizedNames } from '../services/non-normalized-names';
 import { fetchExportData, exportRowsToCSV, CSV_HEADERS, MAX_EXPORT_ROWS } from '../utils/csv-export';
@@ -13,24 +14,6 @@ const BulkExactSearchSchema = z.object({
   page: z.number().int().min(1).optional().default(1),
   limit: z.number().int().min(1).max(100).optional().default(20),
 });
-
-/**
- * SQL expression for a listing's price in ETH wei, so listings in different currencies sort
- * together. price_wei is in the currency's smallest unit: 18 decimals for ETH/WETH, 6 for USDC.
- * USDC is converted at the latest ETH/USD price, as Elasticsearch's price_usd sort does
- * (wal-listener calculatePriceUsd). Other currencies give NULL, which sorts last.
- */
-function sqlListingPriceEthWei(alias: string): string {
-  const ethLike = [CURRENCY_ADDRESSES.ETH, CURRENCY_ADDRESSES.WETH].map(a => `'${a.toLowerCase()}'`).join(', ');
-  const usdc = config.blockchain.usdcAddress.toLowerCase();
-  const currency = `COALESCE(LOWER(${alias}.currency_address), '')`;
-  const price = `CAST(${alias}.price_wei AS NUMERIC)`;
-  const ethUsd = `(SELECT price FROM price_feeds WHERE token_symbol = 'ETH' AND quote_currency = 'USD' ORDER BY timestamp DESC LIMIT 1)`;
-  return `(CASE
-    WHEN ${currency} IN ('', ${ethLike}) THEN ${price}
-    WHEN ${currency} = '${usdc}' THEN ${price} * 1000000000000 / NULLIF(${ethUsd}, 0)
-  END)`;
-}
 
 // Helper to properly parse boolean strings (unlike z.coerce.boolean which treats "false" as true)
 const booleanString = z.union([z.boolean(), z.string()]).optional();
@@ -379,6 +362,7 @@ export async function searchRoutes(fastify: FastifyInstance) {
       q,
       minPrice,
       maxPrice,
+      ethUsdPrice: minPrice || maxPrice ? await getEthUsdPrice() : null,
       minOffer,
       maxOffer,
       minLength,
@@ -693,15 +677,15 @@ export async function searchRoutes(fastify: FastifyInstance) {
         fastify.log.info(`Added name search condition: ${searchPattern}`);
       }
 
-      // Add price filters (only for listings)
+      // Add price filters (only for listings). minPrice/maxPrice are ETH wei.
       if (minPrice && listingsOnly) {
-        whereConditions.push(`CAST(l.price_wei AS NUMERIC) >= $${paramCount}`);
+        whereConditions.push(`${sqlListingPriceEthWei('l')} >= $${paramCount}`);
         params.push(minPrice);
         paramCount++;
       }
 
       if (maxPrice && listingsOnly) {
-        whereConditions.push(`CAST(l.price_wei AS NUMERIC) <= $${paramCount}`);
+        whereConditions.push(`${sqlListingPriceEthWei('l')} <= $${paramCount}`);
         params.push(maxPrice);
         paramCount++;
       }
@@ -1084,8 +1068,9 @@ export async function searchRoutes(fastify: FastifyInstance) {
         // Include (name COLLATE "C") in SELECT to satisfy DISTINCT + ORDER BY requirement
         selectClause = `${hasSpecificClubs ? nameSelect : 'DISTINCT en.name'}, (${nameCol} COLLATE "C") as name_sort, COALESCE(array_length(en.clubs, 1), 0) as sort_value`;
       } else if (sortBy === 'price') {
-        // Use a subquery to get the max price for each name to avoid DISTINCT issues
-        selectClause = `${nameSelect}, (SELECT MAX(${sqlListingPriceEthWei('pl')}) FROM listings pl WHERE pl.ens_name_id = en.id AND pl.status = 'active') as sort_value`;
+        // A subquery gives one value per name (no DISTINCT issues): the price of its most recent
+        // listing, which results show first (listings[0]) and Elasticsearch indexes
+        selectClause = `${nameSelect}, ${sqlLatestListingPriceEthWei('en.id')} as sort_value`;
       } else if (sortBy === 'offer') {
         selectClause = `${hasSpecificClubs ? nameSelect : 'DISTINCT en.name'}, CAST(en.highest_offer_wei AS NUMERIC) as offer_sort`;
       } else if (sortBy === 'listing_date') {
@@ -1525,6 +1510,7 @@ export async function searchRoutes(fastify: FastifyInstance) {
             // All supported filters
             minPrice: filters.minPrice,
             maxPrice: filters.maxPrice,
+            ethUsdPrice: filters.minPrice || filters.maxPrice ? await getEthUsdPrice() : null,
             minOffer: filters.minOffer,
             maxOffer: filters.maxOffer,
             minLength: filters.minLength,
@@ -1687,14 +1673,14 @@ export async function searchRoutes(fastify: FastifyInstance) {
           paramCount++;
         }
 
-        // Price filters
+        // Price filters (ETH wei)
         if (filters.minPrice) {
-          whereConditions.push(`l.price_wei >= $${paramCount}`);
+          whereConditions.push(`${sqlListingPriceEthWei('l')} >= $${paramCount}`);
           params.push(filters.minPrice);
           paramCount++;
         }
         if (filters.maxPrice) {
-          whereConditions.push(`l.price_wei <= $${paramCount}`);
+          whereConditions.push(`${sqlListingPriceEthWei('l')} <= $${paramCount}`);
           params.push(filters.maxPrice);
           paramCount++;
         }
@@ -1788,7 +1774,9 @@ export async function searchRoutes(fastify: FastifyInstance) {
           const nullsLast = sortOrder === 'asc' ? 'NULLS LAST' : 'NULLS FIRST';
           switch (sortBy) {
             case 'price':
-              orderBy = `l.price_wei ${order} ${nullsLast}, en.name ASC`;
+              // price_sort is selected in the data query: SELECT DISTINCT can only order by
+              // selected columns. Unlisted names go last in both directions, as in GET /search.
+              orderBy = `price_sort ${order} NULLS LAST, en.name ASC`;
               break;
             case 'expiry_date':
               orderBy = `en.expiry_date ${order} ${nullsLast}, en.name ASC`;
@@ -1835,6 +1823,7 @@ export async function searchRoutes(fastify: FastifyInstance) {
         const dataQuery = `
           SELECT DISTINCT en.name,
             COALESCE(wc.watchers_count, 0) as watchers_count
+            ${sortBy === 'price' ? `, ${sqlLatestListingPriceEthWei('en.id')} as price_sort` : ''}
           FROM ens_names en
           LEFT JOIN listings l ON l.ens_name_id = en.id AND l.status = 'active'
           LEFT JOIN (SELECT ens_name_id, COUNT(DISTINCT user_id) as watchers_count FROM watchlist GROUP BY ens_name_id) wc ON wc.ens_name_id = en.id
