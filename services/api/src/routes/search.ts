@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { getPostgresPool, getElasticsearchClient, config, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName } from '../../../shared/src';
+import { getPostgresPool, getElasticsearchClient, config, CURRENCY_ADDRESSES, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName } from '../../../shared/src';
 import { buildSearchResults, createUnregisteredPlaceholder, registrationFields, type SearchResult } from '../utils/response-builder';
 import { buildESFilters, buildESSort, calculateMinScore, buildESQuery } from '../utils/elasticsearch-filters';
 import { optionalAuth } from '../middleware/auth';
@@ -13,6 +13,24 @@ const BulkExactSearchSchema = z.object({
   page: z.number().int().min(1).optional().default(1),
   limit: z.number().int().min(1).max(100).optional().default(20),
 });
+
+/**
+ * SQL expression for a listing's price in ETH wei, so listings in different currencies sort
+ * together. price_wei is in the currency's smallest unit: 18 decimals for ETH/WETH, 6 for USDC.
+ * USDC is converted at the latest ETH/USD price, as Elasticsearch's price_usd sort does
+ * (wal-listener calculatePriceUsd). Other currencies give NULL, which sorts last.
+ */
+function sqlListingPriceEthWei(alias: string): string {
+  const ethLike = [CURRENCY_ADDRESSES.ETH, CURRENCY_ADDRESSES.WETH].map(a => `'${a.toLowerCase()}'`).join(', ');
+  const usdc = config.blockchain.usdcAddress.toLowerCase();
+  const currency = `COALESCE(LOWER(${alias}.currency_address), '')`;
+  const price = `CAST(${alias}.price_wei AS NUMERIC)`;
+  const ethUsd = `(SELECT price FROM price_feeds WHERE token_symbol = 'ETH' AND quote_currency = 'USD' ORDER BY timestamp DESC LIMIT 1)`;
+  return `(CASE
+    WHEN ${currency} IN ('', ${ethLike}) THEN ${price}
+    WHEN ${currency} = '${usdc}' THEN ${price} * 1000000000000 / NULLIF(${ethUsd}, 0)
+  END)`;
+}
 
 // Helper to properly parse boolean strings (unlike z.coerce.boolean which treats "false" as true)
 const booleanString = z.union([z.boolean(), z.string()]).optional();
@@ -1067,7 +1085,7 @@ export async function searchRoutes(fastify: FastifyInstance) {
         selectClause = `${hasSpecificClubs ? nameSelect : 'DISTINCT en.name'}, (${nameCol} COLLATE "C") as name_sort, COALESCE(array_length(en.clubs, 1), 0) as sort_value`;
       } else if (sortBy === 'price') {
         // Use a subquery to get the max price for each name to avoid DISTINCT issues
-        selectClause = `${nameSelect}, (SELECT MAX(CAST(price_wei AS NUMERIC)) FROM listings WHERE ens_name_id = en.id AND status = 'active') as sort_value`;
+        selectClause = `${nameSelect}, (SELECT MAX(${sqlListingPriceEthWei('pl')}) FROM listings pl WHERE pl.ens_name_id = en.id AND pl.status = 'active') as sort_value`;
       } else if (sortBy === 'offer') {
         selectClause = `${hasSpecificClubs ? nameSelect : 'DISTINCT en.name'}, CAST(en.highest_offer_wei AS NUMERIC) as offer_sort`;
       } else if (sortBy === 'listing_date') {
@@ -1091,14 +1109,14 @@ export async function searchRoutes(fastify: FastifyInstance) {
         // Using ROW_NUMBER() to rank listings per seller, then filter to rn=1
         dataQuery = `
           WITH ranked_listings AS (
-            SELECT en.name, l.seller_address, l.created_at, l.expires_at, l.price_wei,
+            SELECT en.name, l.seller_address, l.created_at, l.expires_at, ${sqlListingPriceEthWei('l')} as price_eth_wei,
                    en.expiry_date, en.registration_date, en.creation_date, en.last_sale_date, en.last_sale_price_usd,
                    en.view_count, en.highest_offer_wei, en.clubs, en.id as ens_name_id,
                    ROW_NUMBER() OVER (PARTITION BY l.seller_address ORDER BY l.created_at DESC) as rn
             FROM ${hasSpecificClubs ? clubFromWithListings : 'listings l JOIN ens_names en ON l.ens_name_id = en.id'}
             WHERE ${whereClause}
           )
-          SELECT name${sortBy === 'price' ? ', CAST(price_wei AS NUMERIC) as sort_value' : sortBy === 'watchers_count' ? ', COALESCE(wc.watchers_count, 0) as sort_value' : sortBy === 'view_count' ? ', COALESCE(view_count, 0) as sort_value' : sortBy === 'last_sale_price' ? ', last_sale_price_usd' : sortBy === 'expiry_date' ? ', expiry_date' : sortBy === 'registration_date' ? ', registration_date' : sortBy === 'creation_date' ? ', creation_date' : sortBy === 'last_sale_date' ? ', last_sale_date' : sortBy === 'listing_date' ? ', created_at as sort_value' : sortBy === 'listing_expiry' ? ', expires_at as sort_value' : sortBy === 'character_count' ? ", LENGTH(REPLACE(name, '.eth', '')) as sort_value" : sortBy === 'clubs_count' ? ', COALESCE(array_length(clubs, 1), 0) as sort_value' : sortBy === 'offer' ? ', CAST(highest_offer_wei AS NUMERIC) as offer_sort' : sortBy === 'ranking' ? ', cm_rank.rank as sort_value' : ', created_at'}
+          SELECT name${sortBy === 'price' ? ', price_eth_wei as sort_value' : sortBy === 'watchers_count' ? ', COALESCE(wc.watchers_count, 0) as sort_value' : sortBy === 'view_count' ? ', COALESCE(view_count, 0) as sort_value' : sortBy === 'last_sale_price' ? ', last_sale_price_usd' : sortBy === 'expiry_date' ? ', expiry_date' : sortBy === 'registration_date' ? ', registration_date' : sortBy === 'creation_date' ? ', creation_date' : sortBy === 'last_sale_date' ? ', last_sale_date' : sortBy === 'listing_date' ? ', created_at as sort_value' : sortBy === 'listing_expiry' ? ', expires_at as sort_value' : sortBy === 'character_count' ? ", LENGTH(REPLACE(name, '.eth', '')) as sort_value" : sortBy === 'clubs_count' ? ', COALESCE(array_length(clubs, 1), 0) as sort_value' : sortBy === 'offer' ? ', CAST(highest_offer_wei AS NUMERIC) as offer_sort' : sortBy === 'ranking' ? ', cm_rank.rank as sort_value' : ', created_at'}
           FROM ranked_listings
           ${sortBy === 'watchers_count' ? 'LEFT JOIN (SELECT ens_name_id, COUNT(DISTINCT user_id) as watchers_count FROM watchlist GROUP BY ens_name_id) wc ON wc.ens_name_id = ranked_listings.ens_name_id' : ''}
           ${sortBy === 'ranking' ? rankingJoin.replace('en.name', 'ranked_listings.name') : ''}
