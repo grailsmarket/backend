@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { getPostgresPool, getElasticsearchClient, config, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName, sqlListingPriceEthWei, sqlDisplayedListing, sqlDisplayedListingPriceEthWei, getEthUsdPrice } from '../../../shared/src';
+import { getPostgresPool, getElasticsearchClient, config, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName, sqlDisplayedListing, sqlDisplayedListingPriceEthWei, getEthUsdPrice } from '../../../shared/src';
 import { buildSearchResults, createUnregisteredPlaceholder, registrationFields, type SearchResult } from '../utils/response-builder';
 import { buildESFilters, buildESSort, calculateMinScore, buildESQuery } from '../utils/elasticsearch-filters';
 import { optionalAuth } from '../middleware/auth';
@@ -1091,17 +1091,18 @@ export async function searchRoutes(fastify: FastifyInstance) {
       let dataQuery: string;
       if (uniqueSellerEnabled && listingsOnly) {
         // When uniqueSeller is enabled, get only the most recent listing per seller
-        // Using ROW_NUMBER() to rank listings per seller, then filter to rn=1
+        // Using ROW_NUMBER() to rank listings per seller, then filter to rn=1. A price sort uses
+        // the name's displayed (cheapest) listing, the price results show, not the seller's.
         dataQuery = `
           WITH ranked_listings AS (
-            SELECT en.name, l.seller_address, l.created_at, l.expires_at, ${sqlListingPriceEthWei('l')} as price_eth_wei,
+            SELECT en.name, l.seller_address, l.created_at, l.expires_at,
                    en.expiry_date, en.registration_date, en.creation_date, en.last_sale_date, en.last_sale_price_usd,
                    en.view_count, en.highest_offer_wei, en.clubs, en.id as ens_name_id,
                    ROW_NUMBER() OVER (PARTITION BY l.seller_address ORDER BY l.created_at DESC) as rn
             FROM ${hasSpecificClubs ? clubFromWithListings : 'listings l JOIN ens_names en ON l.ens_name_id = en.id'}
             WHERE ${whereClause}
           )
-          SELECT name${sortBy === 'price' ? ', price_eth_wei as sort_value' : sortBy === 'watchers_count' ? ', COALESCE(wc.watchers_count, 0) as sort_value' : sortBy === 'view_count' ? ', COALESCE(view_count, 0) as sort_value' : sortBy === 'last_sale_price' ? ', last_sale_price_usd' : sortBy === 'expiry_date' ? ', expiry_date' : sortBy === 'registration_date' ? ', registration_date' : sortBy === 'creation_date' ? ', creation_date' : sortBy === 'last_sale_date' ? ', last_sale_date' : sortBy === 'listing_date' ? ', created_at as sort_value' : sortBy === 'listing_expiry' ? ', expires_at as sort_value' : sortBy === 'character_count' ? ", LENGTH(REPLACE(name, '.eth', '')) as sort_value" : sortBy === 'clubs_count' ? ', COALESCE(array_length(clubs, 1), 0) as sort_value' : sortBy === 'offer' ? ', CAST(highest_offer_wei AS NUMERIC) as offer_sort' : sortBy === 'ranking' ? ', cm_rank.rank as sort_value' : ', created_at'}
+          SELECT name${sortBy === 'price' ? `, ${sqlDisplayedListingPriceEthWei('ranked_listings.ens_name_id')} as sort_value` : sortBy === 'watchers_count' ? ', COALESCE(wc.watchers_count, 0) as sort_value' : sortBy === 'view_count' ? ', COALESCE(view_count, 0) as sort_value' : sortBy === 'last_sale_price' ? ', last_sale_price_usd' : sortBy === 'expiry_date' ? ', expiry_date' : sortBy === 'registration_date' ? ', registration_date' : sortBy === 'creation_date' ? ', creation_date' : sortBy === 'last_sale_date' ? ', last_sale_date' : sortBy === 'listing_date' ? ', created_at as sort_value' : sortBy === 'listing_expiry' ? ', expires_at as sort_value' : sortBy === 'character_count' ? ", LENGTH(REPLACE(name, '.eth', '')) as sort_value" : sortBy === 'clubs_count' ? ', COALESCE(array_length(clubs, 1), 0) as sort_value' : sortBy === 'offer' ? ', CAST(highest_offer_wei AS NUMERIC) as offer_sort' : sortBy === 'ranking' ? ', cm_rank.rank as sort_value' : ', created_at'}
           FROM ranked_listings
           ${sortBy === 'watchers_count' ? 'LEFT JOIN (SELECT ens_name_id, COUNT(DISTINCT user_id) as watchers_count FROM watchlist GROUP BY ens_name_id) wc ON wc.ens_name_id = ranked_listings.ens_name_id' : ''}
           ${sortBy === 'ranking' ? rankingJoin.replace('en.name', 'ranked_listings.name') : ''}

@@ -36,6 +36,8 @@ The WAL Listener service monitors PostgreSQL database changes in real-time and s
   - INSERT/UPDATE: Syncs to Elasticsearch with derived fields
   - Calculates: character_count, has_numbers, has_emoji, is_expired, days_until_expiry, clubs
   - Joins with listings for price data: the name's displayed listing (cheapest first, `sqlListingDisplayOrder` in shared), the one search results show
+  - Names listed in both ETH/WETH and USDC are re-indexed every 15 minutes once the ETH/USD price has moved 1% (`refreshMixedCurrencyListings`): the price alone can change which of their listings is cheapest
+  - `currency_address` is indexed lowercase (search filters match lowercase addresses)
 - **listings Changes**:
   - INSERT/UPDATE: Updates price and listing data in ES document
   - DELETE: Removes price from ES document

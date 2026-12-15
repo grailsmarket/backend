@@ -1,4 +1,4 @@
-import { getElasticsearchClient, getPostgresPool, config, isEthOrWeth, hasEmoji, nameCharacterCount, isNormalizedName, getExpirationState, sqlListingDisplayOrder } from '../../../shared/src';
+import { getElasticsearchClient, getPostgresPool, config, isEthOrWeth, hasEmoji, nameCharacterCount, isNormalizedName, getExpirationState, sqlListingDisplayOrder, getEthUsdPrice, ETH_LIKE_CURRENCIES } from '../../../shared/src';
 import { logger } from '../utils/logger';
 
 // Currency constants
@@ -10,6 +10,9 @@ const USDC_DECIMALS = 6;
 // This equals ~1 billion ETH - more than total supply, but finite for ES
 // Prices above this are capped for sorting purposes; actual price comes from DB
 const MAX_ES_PRICE_WEI = 1e27;
+
+// Names listed in both ETH/WETH and USDC are re-indexed after the ETH/USD price moves this much
+const MIXED_CURRENCY_REFRESH_MIN_MOVE = 0.01;
 
 /**
  * Safely parse a price string to a number for Elasticsearch.
@@ -41,6 +44,7 @@ export class ElasticsearchSync {
   private cachedEthPrice: number | null = null;
   private ethPriceCacheTime: number = 0;
   private readonly ETH_PRICE_CACHE_TTL = 300000; // 5 minute cache
+  private mixedCurrencyRefreshEthPrice: number | null = null;
 
   async createIndex() {
     const indexName = config.elasticsearch.index;
@@ -251,6 +255,40 @@ export class ElasticsearchSync {
       logger.error(`Failed to update listing for ENS name ${ensNameId}:`, error);
       throw error;
     }
+  }
+
+  /**
+   * Re-index names listed in both ETH/WETH and USDC once the ETH/USD price has moved at least
+   * MIXED_CURRENCY_REFRESH_MIN_MOVE since the last refresh. A name's indexed listing is its
+   * cheapest at the current price, so for these names the price alone can change which listing
+   * that is, without the listing or name change that would trigger a sync. Returns how many
+   * names were re-indexed.
+   */
+  async refreshMixedCurrencyListings(): Promise<number> {
+    const ethPrice = await getEthUsdPrice();
+    if (!ethPrice) return 0;
+    const lastPrice = this.mixedCurrencyRefreshEthPrice;
+    if (lastPrice && Math.abs(ethPrice / lastPrice - 1) < MIXED_CURRENCY_REFRESH_MIN_MOVE) return 0;
+
+    // Names with 2+ active listings come from an index-only scan; only their listings are read
+    const result = await this.pool.query(
+      `SELECT ens_name_id
+       FROM listings
+       WHERE status = 'active'
+         AND ens_name_id IN (
+           SELECT ens_name_id FROM listings WHERE status = 'active' GROUP BY ens_name_id HAVING COUNT(*) > 1
+         )
+       GROUP BY ens_name_id
+       HAVING bool_or(LOWER(currency_address) = $1)
+          AND bool_or(COALESCE(LOWER(currency_address), '') = ANY($2::text[]))`,
+      [USDC_ADDRESS, ['', ...ETH_LIKE_CURRENCIES]]
+    );
+
+    for (const row of result.rows) {
+      await this.updateENSNameListing(row.ens_name_id);
+    }
+    this.mixedCurrencyRefreshEthPrice = ethPrice;
+    return result.rows.length;
   }
 
   async updateENSNameOffers(ensNameId: number) {
@@ -472,7 +510,9 @@ export class ElasticsearchSync {
       owner: data.owner_address?.toLowerCase() || null,
       price: safeParsePrice(data.listing_price),
       price_usd: priceUsd,
-      currency_address: data.listing_currency_address || null,
+      // Lowercase: currency_address is a keyword field, and search filters match it against lowercase
+      // addresses. Listing writers store addresses as received (e.g. OpenSea's payment_token).
+      currency_address: data.listing_currency_address?.toLowerCase() || null,
       expiry_date: data.expiry_date,
       registration_date: data.registration_date,
       creation_date: data.creation_date,

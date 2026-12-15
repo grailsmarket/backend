@@ -160,7 +160,7 @@ function enrichENSNameData(data: ENSNameRow, ethPriceUsd: number) {
     owner: data.owner_address,
     price: data.listing_price ? parseFloat(data.listing_price) : null,
     price_usd: priceUsd,
-    currency_address: data.listing_currency_address || null,
+    currency_address: data.listing_currency_address?.toLowerCase() || null, // search filters match lowercase
     expiry_date: data.expiry_date,
     registration_date: data.registration_date,
     character_count: nameCharacterCount(name),
