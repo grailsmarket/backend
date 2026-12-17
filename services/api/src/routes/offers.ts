@@ -348,13 +348,15 @@ export async function offersRoutes(fastify: FastifyInstance) {
       });
     }
 
-    // Verify the user is authorized to update this offer
+    // Verify the user is authorized to update this offer. A private offer the caller can't see is
+    // 404 like a missing one (as in GET /:id): a 403 here would confirm that it exists.
     const offerCheck = await pool.query(`
       SELECT o.buyer_address, o.status, en.owner_address
       FROM offers o
       JOIN ens_names en ON o.ens_name_id = en.id
       WHERE o.id = $1
-    `, [id]);
+      AND ${sqlOfferVisibleTo('o', 'en', '$2')}
+    `, [id, offerViewer(request.user!.address)]);
 
     if (offerCheck.rows.length === 0) {
       return reply.status(404).send({
@@ -387,7 +389,8 @@ export async function offersRoutes(fastify: FastifyInstance) {
     } else if (body.status === 'accepted') {
       // Only the current ENS name owner may optimistically mark an offer accepted.
       // Accepting transfers the name to the buyer, so if the indexer has already
-      // processed the on-chain fill and flipped owner_address, this check fails (403).
+      // processed the on-chain fill and flipped owner_address, this check fails (403; 404
+      // for a private offer, which the former owner can no longer see).
       // That is intentional and NOT loosened: the frontend treats this PUT as
       // best-effort, and the Seaport indexer authoritatively marks the offer accepted
       // (createSale -> mark_listing_sold_on_sale trigger). Loosening to "name is now

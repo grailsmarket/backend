@@ -97,7 +97,8 @@ describe.skipIf(!safe)('private offers', () => {
         name TEXT NOT NULL,
         token_id TEXT,
         owner_address VARCHAR(42),
-        ens_version INTEGER DEFAULT 1
+        ens_version INTEGER DEFAULT 1,
+        highest_offer_id INTEGER
       );
       CREATE TABLE offers (
         id SERIAL PRIMARY KEY,
@@ -182,6 +183,34 @@ describe.skipIf(!safe)('private offers', () => {
         expect(res.json().data.id).toBe(ids.privateOnName);
       }
       expect((await get(`/${ids.publicOnName}`)).statusCode).toBe(200);
+    });
+  });
+
+  describe('PUT /:id', () => {
+    const put = (id: number, address: string, status: string) =>
+      app.inject({
+        method: 'PUT',
+        url: `/api/v1/offers/${id}`,
+        headers: { authorization: `Bearer ${token(address)}` },
+        payload: { status },
+      });
+
+    it("answers 404 for a private offer the caller can't see, as for a missing id (403 would confirm it exists)", async () => {
+      for (const status of ['rejected', 'accepted', 'expired']) {
+        const res = await put(ids.privateOnName, STRANGER, status);
+        expect(res.statusCode).toBe(404);
+        expect(res.json().error.code).toBe('OFFER_NOT_FOUND');
+      }
+      expect((await put(999999, STRANGER, 'rejected')).statusCode).toBe(404);
+      // A public offer is visible to everyone, so a stranger still gets 403
+      expect((await put(ids.publicOnName, STRANGER, 'rejected')).statusCode).toBe(403);
+    });
+
+    it('keeps the buyer/owner rules for the parties to a private offer', async () => {
+      expect((await put(ids.privateOnName, OWNER, 'rejected')).statusCode).toBe(403); // only the buyer cancels
+      const res = await put(ids.privateOnName, BUYER, 'rejected');
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.status).toBe('rejected');
     });
   });
 
