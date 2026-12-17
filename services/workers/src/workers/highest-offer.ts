@@ -1,5 +1,5 @@
 import PgBoss from 'pg-boss';
-import { getPostgresPool, isEthOrWeth, CURRENCY_ADDRESSES } from '../../../shared/src';
+import { getPostgresPool, isEthOrWeth, CURRENCY_ADDRESSES, sqlOfferIsPublic } from '../../../shared/src';
 import { QUEUE_NAMES } from '../queue';
 import { logger } from '../utils/logger';
 import { ElasticsearchSync } from '../../../wal-listener/src/services/elasticsearch-sync';
@@ -20,6 +20,10 @@ interface RecalculateHighestOfferJob {
 /**
  * Update highest offer if new offer is higher than current
  * O(1) operation - just compare and update if higher
+ *
+ * highest_offer_* is public (name details, search, Elasticsearch), so a private offer never
+ * enters it. The API doesn't queue this job for private offers; the NOT EXISTS below also
+ * covers any other publisher.
  */
 async function updateHighestOffer(data: UpdateHighestOfferJob): Promise<void> {
   const { ensNameId, offerId, offerAmountWei, currencyAddress } = data;
@@ -40,6 +44,7 @@ async function updateHighestOffer(data: UpdateHighestOfferJob): Promise<void> {
            last_offer_update = NOW()
        WHERE id = $4
          AND (highest_offer_wei IS NULL OR highest_offer_wei::numeric < $1::numeric)
+         AND NOT EXISTS (SELECT 1 FROM offers WHERE id = $2 AND is_private)
        RETURNING id, name`,
       [offerAmountWei, offerId, currencyAddress, ensNameId]
     );
@@ -86,6 +91,7 @@ async function recalculateHighestOffer(data: RecalculateHighestOfferJob): Promis
        FROM offers o
        WHERE o.ens_name_id = $1
          AND o.status = 'pending'
+         AND ${sqlOfferIsPublic('o')}
          AND (o.currency_address = '${CURRENCY_ADDRESSES.WETH}' OR o.currency_address = '0x0000000000000000000000000000000000000000')
          AND (o.expires_at IS NULL OR o.expires_at > NOW())
        ORDER BY o.offer_amount_wei::numeric DESC

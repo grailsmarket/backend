@@ -293,11 +293,14 @@ Every listing is verified before it is stored:
   "offerAmountWei": "900000000000000000",
   "currencyAddress": "0x0000000000000000000000000000000000000000",
   "orderData": { "parameters": { }, "signature": "0x..." },
-  "expiresAt": "2024-12-31T23:59:59.000Z"
+  "expiresAt": "2024-12-31T23:59:59.000Z",
+  "isPrivate": false
 }
 ```
 
 `orderData` must be a Seaport 1.6 order signed by the authenticated wallet whose consideration asks for exactly one NFT, this name. The only other consideration allowed is the Grails fee. `offerAmountWei` and `currencyAddress` are taken from the order's offer item, not the request.
+
+`isPrivate` (optional, default `false`) makes a private offer: only the buyer and the name's current owner can see it, and it is left out of the highest offer, offer counts, analytics, trending and the activity feed.
 
 </APIEndpoint>
 
@@ -306,6 +309,8 @@ Every listing is verified before it is stored:
 **Query Parameters:**
 - `page`, `limit` - Pagination
 - `status` - Filter: `pending`, `accepted`, `rejected`, `expired`
+
+Authentication is optional. Private offers (`is_private: true`) are included only when the caller (`Authorization: Bearer <jwt>`) is the offer's buyer or the name's current owner; a missing or invalid token gets public offers only. The same applies to `GET /offers/{id}` and `PUT /offers/{id}` (404 for anyone else), `/offers/buyer/{address}`, `/offers/owner/{address}` and the offers in `/names/{name}/bundle`.
 
 </APIEndpoint>
 

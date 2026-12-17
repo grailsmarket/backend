@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { getPostgresPool, type APIResponse, CURRENCY_ADDRESSES, getRegistrationSource, sqlWithinGracePeriod } from '../../../shared/src';
+import { getPostgresPool, type APIResponse, CURRENCY_ADDRESSES, getRegistrationSource, sqlWithinGracePeriod, sqlOfferIsPublic } from '../../../shared/src';
 import { requireAuth } from '../middleware/auth';
 import { REGISTRATION_NAME_BLOCKLIST } from '../config/name-blocklist';
 import { buildClubsCondition, parseClubsFilter } from '../utils/club-filter';
@@ -80,7 +80,7 @@ export async function analyticsRoutes(fastify: FastifyInstance) {
       // Individual stats queries (avoids cartesian product from JOINs)
       pool.query(`SELECT COUNT(*) as total_names FROM ens_names WHERE expiry_date IS NULL OR ${sqlWithinGracePeriod('')}`),
       pool.query(`SELECT COUNT(*) as active_listings FROM listings WHERE status = 'active'`),
-      pool.query(`SELECT COUNT(*) as active_offers FROM offers WHERE status IN ('pending', 'active')`),
+      pool.query(`SELECT COUNT(*) as active_offers FROM offers WHERE status IN ('pending', 'active') AND ${sqlOfferIsPublic('offers')}`),
       pool.query(`SELECT COUNT(DISTINCT user_id) as total_watchers FROM watchlist`),
       pool.query(`SELECT COALESCE(SUM(view_count), 0) as total_views FROM ens_names`),
 
@@ -107,7 +107,7 @@ export async function analyticsRoutes(fastify: FastifyInstance) {
           (SELECT COUNT(*) FROM name_views WHERE viewed_at > NOW() - INTERVAL '${interval}') as views_count,
           (SELECT COUNT(*) FROM watchlist WHERE added_at > NOW() - INTERVAL '${interval}') as watchlist_adds_count,
           (SELECT COUNT(*) FROM name_votes WHERE created_at > NOW() - INTERVAL '${interval}') as votes_count,
-          (SELECT COUNT(*) FROM offers WHERE created_at > NOW() - INTERVAL '${interval}') as offers_count,
+          (SELECT COUNT(*) FROM offers WHERE created_at > NOW() - INTERVAL '${interval}' AND ${sqlOfferIsPublic('offers')}) as offers_count,
           (SELECT COUNT(*) FROM listings WHERE created_at > NOW() - INTERVAL '${interval}') as listings_count`
       ),
     ]);
@@ -187,7 +187,7 @@ export async function analyticsRoutes(fastify: FastifyInstance) {
           SUM(en.view_count) as total_views
         FROM ens_names en
         LEFT JOIN listings l ON l.ens_name_id = en.id AND l.status = 'active'
-        LEFT JOIN offers o ON o.ens_name_id = en.id AND o.status IN ('pending', 'active')
+        LEFT JOIN offers o ON o.ens_name_id = en.id AND o.status IN ('pending', 'active') AND ${sqlOfferIsPublic('o')}
         WHERE $1 = ANY(en.clubs)`,
         [club]
       ),
@@ -1062,6 +1062,7 @@ export async function analyticsRoutes(fastify: FastifyInstance) {
           FROM offers o
           JOIN ens_names en ON o.ens_name_id = en.id
           WHERE o.created_at > NOW() - INTERVAL '${interval}'
+          AND ${sqlOfferIsPublic('o')}
           ${dataFilterClause}
           ORDER BY ${orderByColumn} ${orderDirection}
           LIMIT $1 OFFSET $2`,
@@ -1072,6 +1073,7 @@ export async function analyticsRoutes(fastify: FastifyInstance) {
           FROM offers o
           JOIN ens_names en ON o.ens_name_id = en.id
           WHERE o.created_at > NOW() - INTERVAL '${interval}'
+          AND ${sqlOfferIsPublic('o')}
           ${countFilterClause}`,
           countParams
         ),

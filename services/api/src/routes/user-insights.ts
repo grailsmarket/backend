@@ -265,6 +265,7 @@ export async function userInsightsRoutes(fastify: FastifyInstance) {
           o.offer_amount_wei,
           o.currency_address,
           o.status,
+          o.is_private,
           o.created_at,
           o.expires_at
         FROM offers o
@@ -279,24 +280,28 @@ export async function userInsightsRoutes(fastify: FastifyInstance) {
     const total = parseInt(countResult.rows[0].count);
     const totalPages = Math.ceil(total / query.limit);
 
-    // Enrich with full name data
-    const names = dataResult.rows.map(row => row.name);
+    // Enrich with full name data. One entry per offer, in the query's order, joined to its name by
+    // ens_names.id: buildSearchResults returns each name once, so two offers on the same name (say
+    // one public, one private) each keep their own offer fields.
+    const names = [...new Set(dataResult.rows.map(row => row.name))];
     const enrichedResults = await buildSearchResults(names, userId);
+    const enrichedById = new Map(enrichedResults.map(name => [name.id, name]));
 
-    // Add offer metadata to enriched results
-    const resultsWithOffers = enrichedResults.map(name => {
-      const offerEntry = dataResult.rows.find(r => r.name === name.name);
-      return {
+    const resultsWithOffers = dataResult.rows.flatMap(offerEntry => {
+      const name = enrichedById.get(offerEntry.ens_name_id);
+      if (!name) return [];
+      return [{
         ...name,
         offer: {
-          id: offerEntry?.id,
-          price_wei: offerEntry?.offer_amount_wei,
-          currency_address: offerEntry?.currency_address,
-          status: offerEntry?.status,
-          created_at: offerEntry?.created_at,
-          expires_at: offerEntry?.expires_at,
+          id: offerEntry.id,
+          price_wei: offerEntry.offer_amount_wei,
+          currency_address: offerEntry.currency_address,
+          status: offerEntry.status,
+          is_private: offerEntry.is_private,
+          created_at: offerEntry.created_at,
+          expires_at: offerEntry.expires_at,
         },
-      };
+      }];
     });
 
     const response: APIResponse = {

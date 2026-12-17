@@ -386,16 +386,24 @@ export class WALListener {
 
     await this.recalculateHighestOfferIfNeeded(change);
 
+    // A private offer is visible only to its buyer and the name's owner, so it gets no public
+    // activity (offer_made / offer_cancelled feed the activity feed and its websocket) and no
+    // watcher notifications. An accepted private offer is a public on-chain sale, so
+    // offer_accepted is still recorded.
+    const isPrivate = Boolean(change.data?.is_private ?? change.oldData?.is_private);
+
     // Track activity history based on operation
     try {
       switch (change.operation) {
         case 'INSERT':
           // New offer created
           if (change.data && change.data.status === 'pending') {
-            await this.activityHistory.handleOfferCreated(change.data);
+            if (!isPrivate) {
+              await this.activityHistory.handleOfferCreated(change.data);
+            }
 
-            // Publish notification jobs for watchers
-            await this.publishNotificationsForOffer(change.data);
+            // Publish notification jobs for watchers (public offers only) and the owner
+            await this.publishNotificationsForOffer(change.data, { notifyWatchers: !isPrivate });
           }
           break;
 
@@ -434,6 +442,7 @@ export class WALListener {
 
             // Offer cancelled or rejected
             if (
+              !isPrivate &&
               change.oldData.status === 'pending' &&
               (change.data.status === 'cancelled' || change.data.status === 'rejected')
             ) {
@@ -444,7 +453,7 @@ export class WALListener {
 
         case 'DELETE':
           // Offer deleted (treat as cancelled if it was pending)
-          if (change.oldData?.status === 'pending') {
+          if (!isPrivate && change.oldData?.status === 'pending') {
             await this.activityHistory.handleOfferCancelled(change.oldData);
           }
           break;
@@ -648,48 +657,50 @@ export class WALListener {
   }
 
   /**
-   * Publish notification jobs for users watching this offer's ENS name
-   * AND for the owner of the ENS name (if they want notifications)
+   * Publish notification jobs for users watching this offer's ENS name (unless notifyWatchers is
+   * false, as for private offers) AND for the owner of the ENS name (if they want notifications)
    */
-  private async publishNotificationsForOffer(offerData: any) {
+  private async publishNotificationsForOffer(offerData: any, { notifyWatchers }: { notifyWatchers: boolean }) {
     try {
       const { getQueueClient, QUEUE_NAMES } = await import('../queue');
       const boss = await getQueueClient();
 
       // 1. Find all users watching this ENS name who want offer notifications
       // Group by user to deduplicate across multiple lists
-      const watchlistQuery = `
-        SELECT w.user_id, u.email
-        FROM watchlist w
-        JOIN users u ON u.id = w.user_id
-        WHERE w.ens_name_id = $1
-          AND w.notify_on_offer = true
-          AND (w.min_offer_threshold IS NULL
-               OR ($2::NUMERIC / 1e18) >= w.min_offer_threshold)
-        GROUP BY w.user_id, u.email
-      `;
+      if (notifyWatchers) {
+        const watchlistQuery = `
+          SELECT w.user_id, u.email
+          FROM watchlist w
+          JOIN users u ON u.id = w.user_id
+          WHERE w.ens_name_id = $1
+            AND w.notify_on_offer = true
+            AND (w.min_offer_threshold IS NULL
+                 OR ($2::NUMERIC / 1e18) >= w.min_offer_threshold)
+          GROUP BY w.user_id, u.email
+        `;
 
-      const watchers = await this.pool.query(watchlistQuery, [offerData.ens_name_id, offerData.offer_amount_wei]);
+        const watchers = await this.pool.query(watchlistQuery, [offerData.ens_name_id, offerData.offer_amount_wei]);
 
-      for (const watcher of watchers.rows) {
-        await boss.send(QUEUE_NAMES.SEND_NOTIFICATION, {
-          type: 'new-offer',
-          userId: watcher.user_id,
-          email: watcher.email,
-          ensNameId: offerData.ens_name_id,
-          metadata: {
-            offerAmountWei: offerData.offer_amount_wei,
-            buyerAddress: offerData.buyer_address,
-            offerId: offerData.id,
-          },
-        });
-      }
+        for (const watcher of watchers.rows) {
+          await boss.send(QUEUE_NAMES.SEND_NOTIFICATION, {
+            type: 'new-offer',
+            userId: watcher.user_id,
+            email: watcher.email,
+            ensNameId: offerData.ens_name_id,
+            metadata: {
+              offerAmountWei: offerData.offer_amount_wei,
+              buyerAddress: offerData.buyer_address,
+              offerId: offerData.id,
+            },
+          });
+        }
 
-      if (watchers.rows.length > 0) {
-        logger.debug(
-          { ensNameId: offerData.ens_name_id, watchersCount: watchers.rows.length },
-          'Published notification jobs for watchers'
-        );
+        if (watchers.rows.length > 0) {
+          logger.debug(
+            { ensNameId: offerData.ens_name_id, watchersCount: watchers.rows.length },
+            'Published notification jobs for watchers'
+          );
+        }
       }
 
       // 2. Notify the owner of the ENS name (if they're a registered user)

@@ -19,5 +19,6 @@ export * from './utils/ensv2-orders';
 export * from './utils/name-by-token';
 export * from './utils/expiry-phase';
 export * from './utils/listing-price';
+export * from './utils/offer-visibility';
 export * from './services/google-ads';
 export * from './services/google-metrics-cache';

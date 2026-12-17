@@ -207,8 +207,8 @@ async function processBatch(offset: number, batchSize: number, totalRows: number
       l.currency_address as listing_currency_address,
       l.status as listing_status,
       l.created_at as listing_created_at,
-      COUNT(DISTINCT o.id) FILTER (WHERE o.status = 'pending') as active_offers_count,
-      MAX(o.offer_amount_wei::numeric) FILTER (WHERE o.status = 'pending') as highest_offer_wei
+      COUNT(DISTINCT o.id) FILTER (WHERE o.status = 'pending' AND NOT o.is_private) as active_offers_count,
+      MAX(o.offer_amount_wei::numeric) FILTER (WHERE o.status = 'pending' AND NOT o.is_private) as highest_offer_wei
     FROM ens_names en
     LEFT JOIN LATERAL (
       SELECT price_wei, currency_address, status, created_at

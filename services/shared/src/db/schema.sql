@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS offers (
     status VARCHAR(20) NOT NULL DEFAULT 'pending',
     created_at TIMESTAMP DEFAULT NOW(),
     expires_at TIMESTAMP,
+    is_private BOOLEAN NOT NULL DEFAULT FALSE, -- visible only to the buyer and the name's owner (0914)
     CONSTRAINT valid_status CHECK (status IN ('pending', 'accepted', 'rejected', 'expired'))
 );
 

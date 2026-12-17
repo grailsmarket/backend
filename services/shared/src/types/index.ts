@@ -39,6 +39,7 @@ export const OfferSchema = z.object({
   status: z.enum(['pending', 'accepted', 'rejected', 'expired']),
   createdAt: z.date().optional(),
   expiresAt: z.date().optional(),
+  isPrivate: z.boolean().optional(),
 });
 
 export const SaleSchema = z.object({
