@@ -80,6 +80,7 @@ async function recalculateStaleHighestOffers() {
         FROM offers o
         WHERE o.ens_name_id = ANY($1)
           AND o.status = 'pending'
+          AND NOT o.is_private -- highest_offer_* is public
           AND o.currency_address = ANY($2)
           AND (o.expires_at IS NULL OR o.expires_at > NOW())
         ORDER BY o.ens_name_id, o.offer_amount_wei::numeric DESC

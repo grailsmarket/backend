@@ -126,6 +126,8 @@ export interface Offer {
   order_hash: string | null;
   order_data: Record<string, unknown>;
   status: OfferStatus;
+  /** Visible only to the buyer and the name's current owner (authenticated requests) */
+  is_private: boolean;
   expires_at: string | null;
   created_at: string;
   // Joined fields

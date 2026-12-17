@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { getPostgresPool, type APIResponse, type Offer, validateFeeInOrder, ensNameIdForName, sqlOfferDisplayOrder } from '../../../shared/src';
+import { getPostgresPool, type APIResponse, type Offer, validateFeeInOrder, ensNameIdForName, sqlOfferDisplayOrder, offerViewer, sqlOfferVisibleTo } from '../../../shared/src';
 import { checkOrderForName } from '../services/ensv2-orders';
 import { getNameRefById, verifyOfferOrder } from '../services/order-verification';
 import { requireAuth, optionalAuth } from '../middleware/auth';
@@ -13,6 +13,8 @@ const CreateOfferSchema = z.object({
   currencyAddress: z.string().optional(),
   orderData: z.any(),
   expiresAt: z.string().optional(),
+  // Private: visible only to the buyer and the name's current owner (see offer-visibility.ts)
+  isPrivate: z.boolean().optional().default(false),
 });
 
 const UpdateOfferSchema = z.object({
@@ -112,8 +114,9 @@ export async function offersRoutes(fastify: FastifyInstance) {
           currency_address,
           order_data,
           status,
-          expires_at
-        ) VALUES ($1, $2, $3, $4, $5, 'pending', $6)
+          expires_at,
+          is_private
+        ) VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7)
         RETURNING *
       )
       SELECT io.*, e.name, e.token_id, e.ens_version AS version
@@ -135,6 +138,7 @@ export async function offersRoutes(fastify: FastifyInstance) {
           orderHash: verified.orderHash,
         }),
         body.expiresAt ? new Date(body.expiresAt) : null,
+        body.isPrivate,
       ]);
 
       const offer = result.rows[0];
@@ -154,14 +158,17 @@ export async function offersRoutes(fastify: FastifyInstance) {
           fastify.log.info({ offerId: offer.id, expiresAt: offer.expires_at }, 'Scheduled offer expiry job');
         }
 
-        // Publish highest offer update job
-        await boss.send('update-highest-offer', {
-          ensNameId: offer.ens_name_id,
-          offerId: offer.id,
-          offerAmountWei: offer.offer_amount_wei,
-          currencyAddress: offer.currency_address,
-        });
-        fastify.log.info({ offerId: offer.id, ensNameId: offer.ens_name_id }, 'Published highest offer update job');
+        // Publish highest offer update job. ens_names.highest_offer_* is public, so private
+        // offers never enter it.
+        if (!offer.is_private) {
+          await boss.send('update-highest-offer', {
+            ensNameId: offer.ens_name_id,
+            offerId: offer.id,
+            offerAmountWei: offer.offer_amount_wei,
+            currencyAddress: offer.currency_address,
+          });
+          fastify.log.info({ offerId: offer.id, ensNameId: offer.ens_name_id }, 'Published highest offer update job');
+        }
 
         // Trigger immediate balance validation for new offer
         await boss.send('validate-offer-balance', {
@@ -224,30 +231,34 @@ export async function offersRoutes(fastify: FastifyInstance) {
     }
 
     const ensNameId = nameResult.rows[0].id;
+    const viewer = offerViewer(request.user?.address);
 
     const offersQuery = `
       SELECT o.*, e.name, e.token_id, e.ens_version AS version
       FROM offers o
       JOIN ens_names e ON o.ens_name_id = e.id
       WHERE o.ens_name_id = $1
-      ${status ? 'AND o.status = $4' : ''}
+      AND ${sqlOfferVisibleTo('o', 'e', '$4')}
+      ${status ? 'AND o.status = $5' : ''}
       ORDER BY ${sqlOfferDisplayOrder('o')}
       LIMIT $2 OFFSET $3
     `;
 
     const countQuery = `
-      SELECT COUNT(*) FROM offers
-      WHERE ens_name_id = $1
-      ${status ? 'AND status = $2' : ''}
+      SELECT COUNT(*) FROM offers o
+      JOIN ens_names e ON o.ens_name_id = e.id
+      WHERE o.ens_name_id = $1
+      AND ${sqlOfferVisibleTo('o', 'e', '$2')}
+      ${status ? 'AND o.status = $3' : ''}
     `;
 
     const queryParams = status
-      ? [ensNameId, limit, offset, status]
-      : [ensNameId, limit, offset];
+      ? [ensNameId, limit, offset, viewer, status]
+      : [ensNameId, limit, offset, viewer];
 
     const countParams = status
-      ? [ensNameId, status]
-      : [ensNameId];
+      ? [ensNameId, viewer, status]
+      : [ensNameId, viewer];
 
     const [offersResult, countResult] = await Promise.all([
       pool.query(offersQuery, queryParams),
@@ -283,13 +294,16 @@ export async function offersRoutes(fastify: FastifyInstance) {
   fastify.get('/:id', { preHandler: optionalAuth }, async (request, reply) => {
     const { id } = request.params as { id: string };
 
+    // A private offer the caller can't see is reported as missing, not forbidden, so its
+    // existence isn't confirmed
     const query = `
       SELECT o.*, e.name, e.token_id, e.ens_version AS version
       FROM offers o
       JOIN ens_names e ON o.ens_name_id = e.id
       WHERE o.id = $1
+      AND ${sqlOfferVisibleTo('o', 'e', '$2')}
     `;
-    const result = await pool.query(query, [id]);
+    const result = await pool.query(query, [id, offerViewer(request.user?.address)]);
 
     if (result.rows.length === 0) {
       return reply.status(404).send({
@@ -499,29 +513,35 @@ export async function offersRoutes(fastify: FastifyInstance) {
     const { page = 1, limit = 20, status } = request.query as any;
     const offset = (page - 1) * limit;
 
+    const viewer = offerViewer(request.user?.address);
+
     const offersQuery = `
       SELECT o.*, e.name, e.token_id, e.ens_version AS version
       FROM offers o
       JOIN ens_names e ON o.ens_name_id = e.id
       WHERE LOWER(o.buyer_address) = LOWER($1)
-      ${status ? 'AND o.status = $4' : ''}
+      AND ${sqlOfferVisibleTo('o', 'e', '$4')}
+      ${status ? 'AND o.status = $5' : ''}
       ORDER BY o.created_at DESC
       LIMIT $2 OFFSET $3
     `;
 
+    // Joins ens_names like the rows query (for the owner check), so the total counts the same rows
     const countQuery = `
-      SELECT COUNT(*) FROM offers
-      WHERE LOWER(buyer_address) = LOWER($1)
-      ${status ? 'AND status = $2' : ''}
+      SELECT COUNT(*) FROM offers o
+      JOIN ens_names e ON o.ens_name_id = e.id
+      WHERE LOWER(o.buyer_address) = LOWER($1)
+      AND ${sqlOfferVisibleTo('o', 'e', '$2')}
+      ${status ? 'AND o.status = $3' : ''}
     `;
 
     const queryParams = status
-      ? [address, limit, offset, status]
-      : [address, limit, offset];
+      ? [address, limit, offset, viewer, status]
+      : [address, limit, offset, viewer];
 
     const countParams = status
-      ? [address, status]
-      : [address];
+      ? [address, viewer, status]
+      : [address, viewer];
 
     const [offersResult, countResult] = await Promise.all([
       pool.query(offersQuery, queryParams),
@@ -559,12 +579,15 @@ export async function offersRoutes(fastify: FastifyInstance) {
     const { page = 1, limit = 20, status } = request.query as any;
     const offset = (page - 1) * limit;
 
+    const viewer = offerViewer(request.user?.address);
+
     const offersQuery = `
       SELECT o.*, e.name, e.token_id, e.ens_version AS version
       FROM offers o
       JOIN ens_names e ON o.ens_name_id = e.id
       WHERE LOWER(e.owner_address) = LOWER($1)
-      ${status ? 'AND o.status = $4' : ''}
+      AND ${sqlOfferVisibleTo('o', 'e', '$4')}
+      ${status ? 'AND o.status = $5' : ''}
       ORDER BY o.created_at DESC
       LIMIT $2 OFFSET $3
     `;
@@ -573,16 +596,17 @@ export async function offersRoutes(fastify: FastifyInstance) {
       SELECT COUNT(*) FROM offers o
       JOIN ens_names e ON o.ens_name_id = e.id
       WHERE LOWER(e.owner_address) = LOWER($1)
-      ${status ? 'AND o.status = $2' : ''}
+      AND ${sqlOfferVisibleTo('o', 'e', '$2')}
+      ${status ? 'AND o.status = $3' : ''}
     `;
 
     const queryParams = status
-      ? [address, limit, offset, status]
-      : [address, limit, offset];
+      ? [address, limit, offset, viewer, status]
+      : [address, limit, offset, viewer];
 
     const countParams = status
-      ? [address, status]
-      : [address];
+      ? [address, viewer, status]
+      : [address, viewer];
 
     const [offersResult, countResult] = await Promise.all([
       pool.query(offersQuery, queryParams),

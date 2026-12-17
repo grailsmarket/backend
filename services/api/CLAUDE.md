@@ -113,6 +113,11 @@ All endpoints are prefixed with `/api/v1/`
 | POST | `/offers` | Yes | Submit new offer (verified, see [Order verification](#order-verification)) |
 | DELETE | `/offers/:id` | Yes | Cancel offer |
 
+#### Private offers
+`POST /offers` takes `isPrivate` (optional, default `false`; stored as `offers.is_private`, migration 0914). A private offer is visible only to its buyer and to the name's current owner (`ens_names.owner_address`, the same check as accepting). The offer read routes (`/offers/name/:name`, `/offers/:id`, `/offers/buyer/:address`, `/offers/owner/:address`, and the offers in `/names/:name/bundle`) use `optionalAuth` and filter with `sqlOfferVisibleTo` (`services/shared/src/utils/offer-visibility.ts`), rows and `total` alike. A missing or invalid token (the app sends `Bearer undefined` when signed out) gets public offers only; `/offers/:id` answers 404, not 403, for a private offer the caller can't see.
+
+Everything public leaves private offers out (`sqlOfferIsPublic`): `ens_names.highest_offer_*` (so name details, search and Elasticsearch `highest_offer`), Elasticsearch `active_offers_count`, `/analytics/offers`, `/analytics/market`, `/analytics/clubs/:club`, `/charts/offers`, the `trending_offers_*` and `trending_composite_*` matviews (migration 0915), and the wal-listener's `offer_made`/`offer_cancelled` activity and watcher `new-offer` emails. The owner still gets `offer-received`, and an accepted private offer still records `offer_accepted` (the sale is public on-chain). Offers from OpenSea and other marketplaces are always public.
+
 ### Orders (Seaport)
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|

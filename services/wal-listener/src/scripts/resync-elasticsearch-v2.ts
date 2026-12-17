@@ -160,6 +160,7 @@ async function loadOfferAggregates(): Promise<Map<number, OfferData>> {
       MAX(offer_amount_wei::numeric)::text as highest_offer_wei
     FROM offers
     WHERE status = 'pending'
+      AND NOT is_private -- private offers stay out of the public index
     GROUP BY ens_name_id
   `);
 

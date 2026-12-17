@@ -1,4 +1,4 @@
-import { getElasticsearchClient, getPostgresPool, config, isEthOrWeth, hasEmoji, nameCharacterCount, isNormalizedName, getExpirationState, sqlListingDisplayOrder, getEthUsdPrice, ETH_LIKE_CURRENCIES } from '../../../shared/src';
+import { getElasticsearchClient, getPostgresPool, config, isEthOrWeth, hasEmoji, nameCharacterCount, isNormalizedName, getExpirationState, sqlListingDisplayOrder, getEthUsdPrice, ETH_LIKE_CURRENCIES, sqlOfferIsPublic } from '../../../shared/src';
 import { logger } from '../utils/logger';
 
 // Currency constants
@@ -296,7 +296,7 @@ export class ElasticsearchSync {
       const query = `
         SELECT
           en.*,
-          COUNT(DISTINCT o.id) FILTER (WHERE o.status = 'pending') as active_offers_count
+          COUNT(DISTINCT o.id) FILTER (WHERE o.status = 'pending' AND ${sqlOfferIsPublic('o')}) as active_offers_count
         FROM ens_names en
         LEFT JOIN offers o ON o.ens_name_id = en.id
         WHERE en.id = $1
@@ -370,7 +370,7 @@ export class ElasticsearchSync {
             LIMIT 1
           ) l ON true
           LEFT JOIN LATERAL (
-            SELECT COUNT(*) FILTER (WHERE o.status = 'pending') AS active_offers_count
+            SELECT COUNT(*) FILTER (WHERE o.status = 'pending' AND ${sqlOfferIsPublic('o')}) AS active_offers_count
             FROM offers o
             WHERE o.ens_name_id = en.id
           ) oc ON true

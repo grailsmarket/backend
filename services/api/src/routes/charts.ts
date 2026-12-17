@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { getPostgresPool, type APIResponse, CURRENCY_ADDRESSES } from '../../../shared/src';
+import { getPostgresPool, type APIResponse, CURRENCY_ADDRESSES, sqlOfferIsPublic } from '../../../shared/src';
 import { buildClubsCondition, parseClubsFilter } from '../utils/club-filter';
 
 const ChartQuerySchema = z.object({
@@ -414,6 +414,7 @@ export async function chartsRoutes(fastify: FastifyInstance) {
             COUNT(*) FILTER (WHERE o.source = 'opensea') as opensea
           ${fromClause}
           WHERE o.created_at > NOW() - INTERVAL '${timeConfig.interval}'
+          AND ${sqlOfferIsPublic('o')}
           ${clubCondition}
           GROUP BY DATE_TRUNC('${timeConfig.truncUnit}', o.created_at)
         )

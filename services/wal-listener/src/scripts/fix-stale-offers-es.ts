@@ -135,6 +135,7 @@ async function findAndFixStaleOffers() {
           en.highest_offer_wei,
           COUNT(DISTINCT o.id) FILTER (
             WHERE o.status = 'pending'
+            AND NOT o.is_private -- private offers are left out of the public count
             AND (o.expires_at IS NULL OR o.expires_at > NOW())
           ) as active_offers_count
         FROM ens_names en

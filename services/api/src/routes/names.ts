@@ -13,6 +13,9 @@ import {
   fetchAvatarFromWorker,
   ensNameIdForName,
   sqlOfferDisplayOrder,
+  sqlOfferVisibleTo,
+  sqlOfferIsPublic,
+  offerViewer,
 } from '../../../shared/src';
 import { getBestListingForNFT, getBestOfferForNFT } from '../services/opensea';
 import { ethers } from 'ethers';
@@ -401,14 +404,16 @@ export async function namesRoutes(fastify: FastifyInstance) {
         details.id
           ? pool
               .query(
-                // Highest offer first, in ETH terms (USDC converted), as /offers/name/:name orders them
+                // Highest offer first, in ETH terms (USDC converted), as /offers/name/:name orders them.
+                // Private offers only for their buyer and the name's owner, as there.
                 `SELECT o.*, e.name, e.token_id, e.ens_version AS version
                    FROM offers o
                    JOIN ens_names e ON o.ens_name_id = e.id
                   WHERE o.ens_name_id = $1 AND o.status = $2
+                    AND ${sqlOfferVisibleTo('o', 'e', '$4')}
                   ORDER BY ${sqlOfferDisplayOrder('o')}
                   LIMIT $3`,
-                [details.id, query.offersStatus, query.offersLimit]
+                [details.id, query.offersStatus, query.offersLimit, offerViewer(request.user?.address)]
               )
               .then((result) => applyCompromisedToOfferRows(result.rows, request.user?.address))
               .catch((error) => {
@@ -522,6 +527,7 @@ export async function namesRoutes(fastify: FastifyInstance) {
           SELECT COUNT(*) FROM offers
           WHERE offers.ens_name_id = en.id
           AND offers.status = 'pending'
+          AND ${sqlOfferIsPublic('offers')}
         ) as active_offers_count,
         (
           SELECT json_agg(

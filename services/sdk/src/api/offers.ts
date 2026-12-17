@@ -22,6 +22,8 @@ export interface CreateOfferParams {
   orderData: Record<string, unknown>;
   /** Expiration time (ISO string) */
   expiresAt?: string;
+  /** Private offer: visible only to the buyer and the name's current owner (default false) */
+  isPrivate?: boolean;
 }
 
 /**
@@ -142,6 +144,7 @@ export class OffersAPI {
       currencyAddress: params.currencyAddress,
       orderData: params.orderData,
       expiresAt: params.expiresAt,
+      isPrivate: params.isPrivate,
     });
   }
 

@@ -226,7 +226,7 @@ async function resyncRecords(ids: number[]) {
         l.price_wei as listing_price,
         l.status as listing_status,
         l.created_at as listing_created_at,
-        COUNT(DISTINCT o.id) FILTER (WHERE o.status = 'pending') as active_offers_count
+        COUNT(DISTINCT o.id) FILTER (WHERE o.status = 'pending' AND NOT o.is_private) as active_offers_count
       FROM ens_names en
       LEFT JOIN LATERAL (
         SELECT * FROM listings
