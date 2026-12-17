@@ -294,6 +294,7 @@ export async function userInsightsRoutes(fastify: FastifyInstance) {
           price_wei: offerEntry?.offer_amount_wei,
           currency_address: offerEntry?.currency_address,
           status: offerEntry?.status,
+          is_private: offerEntry?.is_private,
           created_at: offerEntry?.created_at,
           expires_at: offerEntry?.expires_at,
         },

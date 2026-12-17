@@ -1,5 +1,5 @@
 /**
- * The wal-listener's offer handler (services/wal-listener/src/services/wal-listener.ts) for
+ * The wal-listener's offer handler (src/services/wal-listener.ts) for
  * private offers: no public activity (offer_made / offer_cancelled feed the activity feed and its
  * websocket) and no watcher emails, but the owner is still notified and an accepted private offer
  * still records offer_accepted. Public offers are unchanged. The database, Elasticsearch, activity
@@ -24,18 +24,18 @@ vi.mock('../../../shared/src', () => ({
     },
   }),
 }));
-vi.mock('../../../wal-listener/src/services/activity-history', () => ({
+vi.mock('../services/activity-history', () => ({
   ActivityHistoryService: class {
     handleOfferCreated = async (o: any) => activity.created.push(o);
     handleOfferCancelled = async (o: any) => activity.cancelled.push(o);
     handleOfferAccepted = async (o: any) => activity.accepted.push(o);
   },
 }));
-vi.mock('../../../wal-listener/src/services/elasticsearch-sync', () => ({ ElasticsearchSync: class {} }));
-vi.mock('../../../wal-listener/src/utils/logger', () => ({
+vi.mock('../services/elasticsearch-sync', () => ({ ElasticsearchSync: class {} }));
+vi.mock('../utils/logger', () => ({
   logger: { info: () => {}, debug: () => {}, warn: () => {}, error: () => {} },
 }));
-vi.mock('../../../wal-listener/src/queue', () => ({
+vi.mock('../queue', () => ({
   getQueueClient: async () => ({
     send: async (name: string, data: any) => {
       sent.push({ name, data });
@@ -45,7 +45,7 @@ vi.mock('../../../wal-listener/src/queue', () => ({
   QUEUE_NAMES: { SEND_NOTIFICATION: 'send-notification', RECALCULATE_HIGHEST_OFFER: 'recalculate-highest-offer' },
 }));
 
-import { WALListener } from '../../../wal-listener/src/services/wal-listener';
+import { WALListener } from '../services/wal-listener';
 
 const offer = (over: Record<string, unknown> = {}) => ({
   id: 7,
