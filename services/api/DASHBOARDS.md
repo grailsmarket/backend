@@ -1,0 +1,63 @@
+# Dashboard layouts
+
+All routes use `/api/v1/dashboard-layouts` and return `{success, data, meta}` or
+`{success: false, error: {code, message, details?}, meta}`. Sign in with the normal
+SIWE bearer token. Only the two public GET endpoints accept anonymous requests.
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /` | Returns `data.layouts` in the user's tab order. |
+| `POST /` | Creates a private layout and returns it in `data` with status 201. |
+| `GET /:id` | Returns one of the user's layouts. |
+| `PUT /:id` | Updates the supplied fields and returns the saved layout. |
+| `DELETE /:id` | Deletes a layout and closes the gap in the tab order. |
+| `GET /public?page=1&limit=12` | Lists published layouts, newest publication first. Limit is 1–50. |
+| `GET /public/:slug` | Returns the current public layout. |
+| `POST /public/:slug/fork` | Copies another user's public layout to a new private tab. No request body. Returns 201. |
+
+## Saving and sharing
+
+Create with a trimmed `name` (1–100 characters, unique per user), optional
+`colOverride` (1–4 or null for automatic), `layouts`, `components`, `nextId` and
+`isDefault`. The user can save up to 10 dashboards of 20 widgets each.
+Each `layouts` array under `lg`, `md`, `sm` and `xs` holds grid items whose
+`i` keys refer to widget instances in `components`. See the
+[widget schemas](src/schemas/dashboard-layouts.ts) for the 23 supported types.
+
+Use the returned `id` for subsequent saves. An autosave can send just
+`{layouts, components, nextId}`. Supplied maps replace the old maps in full.
+Omitted fields are preserved. A zero-based `position` moves the tab and shifts
+its neighbors. Setting `isDefault` clears the previous default for that user.
+Each response also includes `createdAt`, `updatedAt`, `isPublic`, `publicSlug`,
+`publishedAt`, `viewCount` and `forkCount`.
+
+Publish explicitly with `PUT /:id` and `{"isPublic":true}`. The public gallery
+returns `data.layouts` and `data.pagination` with `page`, `limit`, `total`,
+`totalPages`, `hasNext` and `hasPrev`. Each card includes `name`, `owner.address`,
+`publicSlug`, `publishedAt`, `updatedAt`, `viewCount`, `forkCount`, `widgetCount`
+and `widgetTypes`. Public detail adds `colOverride`, `layouts`, `components` and
+`nextId`. Edits to published dashboards are live. Shared settings include searches,
+categories, submitted names and profiles, X handles and comment filters.
+Personal widgets use generic titles and carry no account data. Public reads and
+copies exclude unsubmitted name and profile text and unknown extension fields.
+
+Unpublishing with `{"isPublic":false}` removes the card and disables reads
+and copies through the link. Republishing reuses the slug. Existing copies
+remain editable even if the original is removed. Missing and inaccessible
+layouts return 404. Duplicate names and copying one's own publication return
+409. Invalid input and exceeding the dashboard limit return 400.
+
+The comments widget can use `GET /api/v1/comments/feed?author=0x…` to filter by
+commenter, independently of `owner` (the ENS name owner), clubs and watchlist.
+
+## Database and tests
+
+On an existing main database with migrations recorded through 0915, run
+`npm run migrate -w @grails/api` from the source checkout. This applies
+`0916_create_dashboard_layouts.sql` followed by `0917_dashboard_sharing.sql`.
+The historical migration sequence assumes existing marketplace tables.
+
+Run `npm run test -w @grails/api -- dashboard-layouts` for schema and request
+tests. For PostgreSQL tests, set `DASHBOARD_TEST_DATABASE` to a local database
+name ending in `_test` and use the standard `PGHOST`, `PGPORT`, `PGUSER` and
+`PGPASSWORD` variables. Tests create and drop a private, randomly named schema.

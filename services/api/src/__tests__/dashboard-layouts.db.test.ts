@@ -11,7 +11,6 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateToken } from '../middleware/auth';
 import { commentsRoutes } from '../routes/comments';
-import { dashboardLayoutsRoutes } from '../routes/dashboard-layouts';
 
 const database = process.env.DASHBOARD_TEST_DATABASE;
 const host = process.env.PGHOST ?? '127.0.0.1';
@@ -26,6 +25,7 @@ vi.mock('../../../shared/src', () => ({
 }));
 vi.mock('../services/commentQuota', () => ({}));
 vi.mock('../queue', () => ({}));
+vi.mock('../utils/logger', () => ({ logger: {} }));
 
 const app = Fastify();
 const prefix = '/api/v1/dashboard-layouts';
@@ -42,6 +42,7 @@ function call(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path = '', payload?: ob
 
 beforeAll(async () => {
   if (enabled) pool = new Pool({ host, database, options: `-c search_path=${schema}`, max: 4 });
+  const { dashboardLayoutsRoutes } = await import('../routes/dashboard-layouts');
   await app.register(dashboardLayoutsRoutes, { prefix });
   await app.register(commentsRoutes, { prefix: '/api/v1/comments' });
 });
@@ -82,7 +83,7 @@ describe.skipIf(!enabled)('dashboard storage', () => {
 
   beforeAll(async () => {
     await pool.query(`CREATE SCHEMA ${schema}`);
-    for (const filename of ['0011_create_users_table.sql', '0916_create_dashboard_layouts.sql']) {
+    for (const filename of ['0011_create_users_table.sql', '0916_create_dashboard_layouts.sql', '0917_dashboard_sharing.sql']) {
       await pool.query(readFileSync(join(__dirname, '../../migrations/seq', filename), 'utf8'));
     }
   });
@@ -108,7 +109,10 @@ describe.skipIf(!enabled)('dashboard storage', () => {
     const response = await call('POST', '', body);
     expect(response.statusCode, response.body).toBe(201);
     const saved = response.json().data;
-    expect(saved).toEqual({ ...body, id: 1, position: 0, createdAt: expect.any(String), updatedAt: expect.any(String) });
+    expect(saved).toEqual({
+      ...body, id: 1, position: 0, createdAt: expect.any(String), updatedAt: expect.any(String),
+      isPublic: false, publicSlug: null, publishedAt: null, viewCount: 0, forkCount: 0,
+    });
     const components = {
       ...body.components,
       'widget-2': { type: 'twitter-feed', name: 'X', handle: 'ENSMarketBot' },
@@ -197,5 +201,145 @@ describe.skipIf(!enabled)('dashboard storage', () => {
       comments: [{ body: 'Match', author_address: alice, owner_address: bob }],
       pagination: { total: 1, hasNext: false },
     });
+  });
+
+  const publicPage = async (query = '') => {
+    const response = await call('GET', '/public' + query, undefined, 0);
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().data;
+  };
+  const publish = async (id: number, patch: object = {}, user = 1) => {
+    const response = await call('PUT', '/' + id, { ...patch, isPublic: true }, user);
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().data;
+  };
+  const grid = ['widget-1', 'widget-2', 'widget-3'].map((i, index) => ({ i, x: 0, y: index * 6, w: 1, h: 6 }));
+  const content = {
+    layouts: { lg: grid, md: grid, sm: grid, xs: grid }, nextId: 4, colOverride: 2,
+    components: {
+      'widget-1': { type: 'portfolio-summary', name: 'Portfolio Summary' },
+      'widget-2': { type: 'name-view', name: 'Name', submittedName: null, query: '' },
+      'widget-3': { type: 'profile-view', name: 'Profile', submittedUser: 'bob.eth', query: 'bob.eth' },
+    },
+  };
+  const privateContent = {
+    ...content,
+    components: {
+      'widget-1': { ...content.components['widget-1'], name: 'Secret portfolio', address: bob },
+      'widget-2': { ...content.components['widget-2'], query: 'secret.eth' },
+      'widget-3': { ...content.components['widget-3'], query: 'private draft' },
+    },
+  };
+
+  it('only publishes by owner opt-in and exposes a summary and sanitized live layout', async () => {
+    const mine = await create('Showcase', true);
+    expect(mine).toMatchObject({ isPublic: false, publicSlug: null, publishedAt: null });
+    expect((await publicPage()).layouts).toEqual([]);
+    expect((await call('PUT', '/1', { isPublic: true }, 0)).statusCode).toBe(401);
+    expect((await call('PUT', '/1', { isPublic: true }, 2)).statusCode).toBe(404);
+    const shared = await publish(mine.id, privateContent);
+    expect(shared).toMatchObject({ ...privateContent, isPublic: true, isDefault: true });
+    expect(shared.publicSlug).toMatch(/^[a-zA-Z0-9_-]{16}$/);
+    const path = '/public/' + shared.publicSlug;
+    const summary = {
+      name: mine.name, publicSlug: shared.publicSlug, owner: { address: alice },
+      publishedAt: expect.any(String), updatedAt: expect.any(String), widgetCount: 3,
+      widgetTypes: expect.arrayContaining(['portfolio-summary', 'name-view', 'profile-view']),
+      viewCount: 0, forkCount: 0,
+    };
+    expect((await publicPage()).layouts).toEqual([summary]);
+    expect((await call('GET', path, undefined, 0)).json().data).toEqual({
+      ...summary, ...content, viewCount: expect.any(Number),
+    });
+    expect((await call('GET', '/1', undefined, 2)).statusCode).toBe(404);
+    expect((await call('PUT', '/1', { isPublic: false }, 2)).statusCode).toBe(404);
+    expect((await call('PUT', '/1', { name: 'Updated', colOverride: null })).statusCode).toBe(200);
+    expect((await call('GET', path, undefined, 0)).json().data).toMatchObject({ name: 'Updated', colOverride: null });
+    expect((await call('PUT', '/1', { isPublic: false })).json().data.isPublic).toBe(false);
+    expect((await publicPage()).layouts).toEqual([]);
+    expect((await call('GET', path, undefined, 0)).statusCode).toBe(404);
+    expect((await call('GET', path, undefined, 2)).statusCode).toBe(404);
+    expect((await call('POST', path + '/fork', undefined, 2)).statusCode).toBe(404);
+    expect(await list(2)).toEqual([]);
+    expect((await list())[0].components).toEqual(privateContent.components);
+    // Saving a further private edit can't accidentally restore the old link.
+    const privateEdit = await call('PUT', '/1', { name: 'Private again' });
+    expect(privateEdit.json().data).toMatchObject({ isPublic: false, publishedAt: null });
+    expect((await call('GET', path, undefined, 0)).statusCode).toBe(404);
+    expect((await publish(mine.id)).publicSlug).toBe(shared.publicSlug);
+    const republished = await call('GET', path, undefined, 0);
+    expect(republished.headers['cache-control']).toBe('no-store');
+    expect(republished.json().data.name).toBe('Private again');
+  });
+
+  it('rejects unsafe publication or live edits without changing private or published state', async () => {
+    const mine = await create('Draft');
+    const unsafe = { components: { a: { type: 'name-view', name: 'Name', submittedName: '../other', query: '' } } };
+    expect((await call('PUT', '/1', { ...unsafe, isPublic: true })).statusCode).toBe(400);
+    expect(await list()).toEqual([mine]);
+    expect((await publicPage()).layouts).toEqual([]);
+    const shared = await publish(mine.id);
+    expect((await call('PUT', '/1', unsafe)).statusCode).toBe(400);
+    expect(await list()).toEqual([shared]);
+  });
+
+  it('paginates across owners by publication time and excludes private layouts', async () => {
+    const first = await create('First');
+    const second = await create('Second', false, 2);
+    await create('Private');
+    await publish(second.id, content, 2);
+    await publish(first.id, content);
+    const page = await publicPage('?page=1&limit=1');
+    expect(page.layouts).toMatchObject([{ name: 'First', owner: { address: alice } }]);
+    expect(page.pagination).toMatchObject({ page: 1, limit: 1, total: 2, totalPages: 2, hasNext: true, hasPrev: false });
+    const next = await publicPage('?page=2&limit=1');
+    expect(next.layouts).toMatchObject([{ name: 'Second', owner: { address: bob } }]);
+    expect(next.pagination).toMatchObject({ page: 2, hasNext: false, hasPrev: true });
+    expect((await publicPage('?page=3&limit=1')).layouts).toEqual([]);
+    for (const suffix of ['?limit=0', '?limit=51', '?page=-1', '?page=1.5', '/malformed']) {
+      expect((await call('GET', '/public' + suffix, undefined, 0)).statusCode).toBe(400);
+    }
+  });
+
+  it('counts distinct non-owner views and lets only another signed-in user fork a private copy', async () => {
+    const source = await create('Shared', true);
+    const shared = await publish(source.id, privateContent);
+    const path = '/public/' + shared.publicSlug;
+    for (const user of [1, 0, 0, 2, 2]) {
+      expect((await call('GET', path, undefined, user)).statusCode).toBe(200);
+    }
+    expect((await list())[0]).toMatchObject({ viewCount: 2, updatedAt: shared.updatedAt });
+    const fork = (user: number) => call('POST', path + '/fork', undefined, user);
+    expect((await fork(0)).statusCode).toBe(401);
+    expect((await fork(1)).statusCode).toBe(409);
+    const existing = await create('Personal', true, 2);
+    const response = await fork(2);
+    expect(response.statusCode, response.body).toBe(201);
+    const copy = response.json().data;
+    expect(copy.components).toEqual(content.components);
+    expect(copy).toMatchObject({
+      ...content, position: 1, isDefault: false, isPublic: false, publicSlug: null, publishedAt: null,
+      viewCount: 0, forkCount: 0,
+    });
+    expect(await list(2)).toEqual([existing, copy]);
+    expect((await call('GET', '/' + copy.id)).statusCode).toBe(404);
+    expect((await fork(2)).json().data.name).not.toBe(copy.name);
+    expect((await publicPage()).layouts).toMatchObject([{ viewCount: 2, forkCount: 2 }]);
+    expect((await call('PUT', '/' + copy.id, { colOverride: 4 }, 2)).statusCode).toBe(200);
+    expect((await list())[0]).toMatchObject({ ...privateContent, forkCount: 2 });
+    expect((await call('DELETE', '/1')).statusCode).toBe(200);
+    expect((await call('GET', '/' + copy.id, undefined, 2)).json().data).toMatchObject({ ...content, colOverride: 4 });
+    expect((await publicPage()).layouts).toEqual([]);
+  });
+
+  it('applies the same dashboard limit to forks and only counts successful copies', async () => {
+    const shared = await publish((await create('Shared')).id, content);
+    for (let n = 1; n <= 9; n++) await create('Personal ' + n, false, 2);
+    const fork = () => call('POST', '/public/' + shared.publicSlug + '/fork', undefined, 2);
+    const responses = await Promise.all([fork(), fork()]);
+    expect(responses.map((response) => response.statusCode).sort()).toEqual([201, 400]);
+    expect(responses.find((r) => r.statusCode === 400)?.json().error.code).toBe('LIMIT_EXCEEDED');
+    expect(await list(2)).toHaveLength(10);
+    expect((await list())[0].forkCount).toBe(1);
   });
 });

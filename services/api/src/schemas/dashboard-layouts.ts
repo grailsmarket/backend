@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { normalizeEnsName } from '../../../shared/src/utils/ens-normalize';
 
 export const MAX_DASHBOARDS_PER_USER = 10;
 const MAX_WIDGETS = 20;
@@ -81,7 +82,12 @@ const LayoutItem = z.object({
   isBounded: z.boolean().optional(),
   resizeHandles: z.array(z.enum(['s', 'w', 'e', 'n', 'sw', 'nw', 'se', 'ne'])).max(8).optional(),
 }).passthrough();
-const Layout = z.array(LayoutItem).max(MAX_WIDGETS);
+const Layout = z.array(LayoutItem.refine(
+  (item) => item.x + item.w <= MAX_COLUMNS &&
+    (item.minW === undefined || item.minW <= item.w) && (item.maxW === undefined || item.w <= item.maxW) &&
+    (item.minH === undefined || item.minH <= item.h) && (item.maxH === undefined || item.h <= item.maxH),
+  'Invalid widget dimensions',
+)).max(MAX_WIDGETS);
 const Breakpoints = z.object({ lg: Layout, md: Layout, sm: Layout, xs: Layout }).strict();
 const Components = z.record(WidgetId, ComponentConfig).refine(
   (components) => Object.keys(components).length <= MAX_WIDGETS,
@@ -110,6 +116,7 @@ function storable(value: unknown, depth = 0): boolean {
 export const CreateDashboardSchema = Dashboard.refine(storable, 'Invalid dashboard data');
 export const UpdateDashboardSchema = Dashboard.partial().extend({
   position: z.number().int().min(0).max(MAX_DASHBOARDS_PER_USER - 1).optional(),
+  isPublic: z.boolean().optional(),
 }).refine((body) => Object.keys(body).length > 0, 'No fields to update')
   .refine(storable, 'Invalid dashboard data');
 
@@ -141,4 +148,85 @@ export function normalizeNextId(nextId: number, components: Record<string, unkno
     if (match) nextId = Math.max(nextId, Number(match[1]) + 1);
   }
   return NextId.parse(nextId, { path: ['nextId'] });
+}
+
+// Public dashboards and forks only carry the filters the marketplace UI
+// understands. Older partial filter sets get their defaults on hydration.
+const Bound = z.number().finite().nonnegative().nullable();
+const Range = z.object({ min: Bound, max: Bound }).partial();
+const DateBound = z.string().date().nullable();
+const Market = z.enum(['none', 'yes', 'no']);
+const Kind = z.enum(['none', 'include', 'exclude', 'only']);
+const PublicFilters = z.object({
+  search: Query,
+  aiSearch: z.boolean(),
+  status: z.array(z.enum(['Registered', 'Grace', 'Premium', 'Available'])).max(4),
+  market: z.object({
+    Listed: Market, 'Has Offers': Market, 'Has Last Sale': Market,
+    marketplace: z.enum(['none', 'grails', 'opensea']),
+  }).partial(),
+  type: z.object({ Letters: Kind, Digits: Kind, Emojis: Kind, Repeating: Kind }).partial(),
+  textMatch: z.object({ Contains: Query, 'Starts with': Query, 'Ends with': Query }).partial(),
+  textNonMatch: z.object({
+    'Does not contain': Query, 'Does not start with': Query, 'Does not end with': Query,
+  }).partial(),
+  length: Range,
+  denomination: z.enum(['ETH', 'USDC']),
+  priceRange: Range,
+  offerRange: Range,
+  watchersCount: Range,
+  viewCount: Range,
+  clubsCount: Range,
+  creationDate: z.object({ min: DateBound, max: DateBound }).partial(),
+  categories: Labels,
+  sort: z.string().max(64).regex(/^[a-z_]+_(asc|desc)$/).nullable(),
+}).partial();
+
+const PublicLookup = Query.refine(
+  (value) => /^0x[\da-f]{40}$/i.test(value) || normalizeEnsName(value).isValid,
+  'Invalid ENS name or address',
+);
+const PublicItem = LayoutItem.strip();
+const Content = Dashboard.pick({ layouts: true, components: true, colOverride: true, nextId: true }).strip();
+type DashboardContent = Pick<CreateDashboard, 'layouts' | 'components' | 'colOverride' | 'nextId'>;
+
+/** Project the same safe snapshot for public views and forks, leaving owner data intact. */
+export function publicDashboardContent(source: DashboardContent): DashboardContent {
+  const content = Content.parse(source);
+  validateDashboardState(content);
+  for (const items of Object.values(content.layouts)) {
+    for (const [index, item] of items.entries()) items[index] = PublicItem.parse(item);
+  }
+  for (const [id, input] of Object.entries(content.components)) {
+    // Reuse the discriminated union's field allowlist without its private extensions.
+    const widget = ComponentConfig.optionsMap.get(input.type)!.strip().parse(input) as typeof input;
+    const path = ['components', id];
+    switch (widget.type) {
+      case 'domains':
+      case 'ai-search':
+        widget.filters = PublicFilters.parse(widget.filters, { path: [...path, 'filters'] });
+        break;
+      case 'name-view':
+      case 'profile-view': {
+        const submitted = widget.type === 'name-view' ? widget.submittedName : widget.submittedUser;
+        widget.query = submitted ? PublicLookup.parse(submitted, { path }) : '';
+        break;
+      }
+      case 'comment-feed':
+        delete widget.ownerInput;
+        if (widget.authorInput?.trim()) PublicLookup.parse(widget.authorInput.trim(), { path: [...path, 'authorInput'] });
+        break;
+      case 'watchlist':
+        widget.name = 'Watchlist';
+        break;
+      case 'portfolio-summary':
+        widget.name = 'Portfolio Summary';
+        break;
+      case 'expiring-domains':
+        widget.name = 'Expiring Names';
+        break;
+    }
+    content.components[id] = widget;
+  }
+  return content;
 }
