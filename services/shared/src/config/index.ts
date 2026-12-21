@@ -26,6 +26,10 @@ const ConfigSchema = z.object({
   elasticsearch: z.object({
     url: z.string().default('http://localhost:9200'),
     index: z.string().default('ens_names'),
+    maxRetries: z.string()
+      .regex(/^(?:[0-9]|10)$/, 'ELASTICSEARCH_MAX_RETRIES must be an integer from 0 to 10')
+      .default('3')
+      .transform(Number),
   }),
   // Chain-specific defaults come from the network preset (see ./network.ts)
   blockchain: z.object({
@@ -203,6 +207,7 @@ const rawConfig = {
   elasticsearch: {
     url: process.env.ELASTICSEARCH_URL,
     index: process.env.ELASTICSEARCH_INDEX,
+    maxRetries: process.env.ELASTICSEARCH_MAX_RETRIES,
   },
   blockchain: {
     rpcUrl: process.env.RPC_URL || '',

@@ -35,7 +35,7 @@ export function getElasticsearchClient(): ElasticsearchClient {
     const esConfig: any = {
       node: config.elasticsearch.url,
       requestTimeout: 300000, // 5 minutes for bulk operations
-      maxRetries: 3,
+      maxRetries: config.elasticsearch.maxRetries,
       sniffOnStart: false,
     };
 
