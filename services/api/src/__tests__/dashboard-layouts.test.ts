@@ -99,6 +99,8 @@ describe('dashboard layouts', () => {
   it.each([
     {}, { name: ' ' }, { name: 'a'.repeat(101) }, { name: 'Edit', userId: 1 }, { isPublic: 'true' },
     { colOverride: 5 }, { position: -1 }, { position: 10 }, { nextId: 0 }, { nextId: 2147483648 },
+    { expectedRevision: 1 }, { name: 'Edit', expectedRevision: 0 }, { name: 'Edit', expectedRevision: '1' },
+    { name: 'Edit', expectedRevision: 1.5 }, { name: 'Edit', revision: 1 },
     { layouts: { lg: [], md: [], sm: [] } }, { components: { constructor: { type: 'recent-sales' } } },
   ])('rejects invalid dashboard updates %j', (update) => {
     expect(UpdateDashboardSchema.safeParse(update).success).toBe(false);

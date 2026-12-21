@@ -24,14 +24,25 @@ Each `layouts` array under `lg`, `md`, `sm` and `xs` holds grid items whose
 `i` keys refer to widget instances in `components`. See the
 [widget schemas](src/schemas/dashboard-layouts.ts) for the 23 supported types.
 
-Use the returned `id` for subsequent saves. An autosave can send just
-`{layouts, components, nextId}`. Supplied maps replace the old maps in full.
+Use the returned `id` and `revision` for subsequent saves. Each PUT must include
+`expectedRevision` from the last successful read or write of that layout.
+For example, an autosave sends `{expectedRevision, layouts, components, nextId}`.
+Supplied maps replace the old maps in full.
 Omitted fields are preserved. A zero-based `position` moves the tab and shifts
 its neighbors. Setting `isDefault` clears the previous default for that user.
 Each response also includes `createdAt`, `updatedAt`, `isPublic`, `publicSlug`,
 `publishedAt`, `viewCount` and `forkCount`.
 
-Publish explicitly with `PUT /:id` and `{"isPublic":true}`. The public gallery
+Revisions start at 1. Each successful PUT advances the target revision by one,
+including edits to visibility, position and default. Shifting adjacent tabs,
+clearing a previous default, views and copies leave other revisions unchanged.
+Missing or stale revisions return HTTP 409 with `REVISION_CONFLICT`. Keep the
+original revision alongside any recovered draft. On conflict, ask the owner to
+review the latest layout before applying the draft. A blind retry could publish
+edits made while the layout was private.
+
+Publish explicitly with `PUT /:id` and `{"expectedRevision":1,"isPublic":true}`
+using the current revision. The public gallery
 returns `data.layouts` and `data.pagination` with `page`, `limit`, `total`,
 `totalPages`, `hasNext` and `hasPrev`. Each card includes `name`, `owner.address`,
 `publicSlug`, `publishedAt`, `updatedAt`, `viewCount`, `forkCount`, `widgetCount`
@@ -41,7 +52,7 @@ categories, submitted names and profiles, X handles and comment filters.
 Personal widgets use generic titles and carry no account data. Public reads and
 copies exclude unsubmitted name and profile text and unknown extension fields.
 
-Unpublishing with `{"isPublic":false}` removes the card and disables reads
+Unpublishing with `isPublic: false` and the current revision removes the card and disables reads
 and copies through the link. Republishing reuses the slug. Existing copies
 remain editable even if the original is removed. Missing and inaccessible
 layouts return 404. Duplicate names and copying one's own publication return
@@ -54,7 +65,8 @@ commenter, independently of `owner` (the ENS name owner), clubs and watchlist.
 
 On an existing main database with migrations recorded through 0915, run
 `npm run migrate -w @grails/api` from the source checkout. This applies
-`0916_create_dashboard_layouts.sql` followed by `0917_dashboard_sharing.sql`.
+`0916_create_dashboard_layouts.sql`, `0917_dashboard_sharing.sql` and
+`0918_dashboard_layout_revisions.sql` in order.
 The historical migration sequence assumes existing marketplace tables.
 
 Run `npm run test -w @grails/api -- dashboard-layouts` for schema and request

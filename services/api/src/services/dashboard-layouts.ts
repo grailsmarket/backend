@@ -11,6 +11,7 @@ import {
 
 export type DashboardLayout = CreateDashboard & {
   id: number;
+  revision: number;
   position: number;
   isPublic: boolean;
   publicSlug: string | null;
@@ -21,7 +22,7 @@ export type DashboardLayout = CreateDashboard & {
   updatedAt: Date;
 };
 
-const columns = `id, name, position, col_override AS "colOverride", layouts, components,
+const columns = `id, revision, name, position, col_override AS "colOverride", layouts, components,
   next_id AS "nextId", is_default AS "isDefault", created_at AS "createdAt", updated_at AS "updatedAt",
   is_public AS "isPublic", public_slug AS "publicSlug", published_at AS "publishedAt",
   view_count AS "viewCount", fork_count AS "forkCount"`;
@@ -113,8 +114,13 @@ export function createDashboard(pool: Pool, userId: number, body: CreateDashboar
 export function updateDashboard(pool: Pool, userId: number, id: number, patch: UpdateDashboard) {
   return withUserLock(pool, userId, async (client) => {
     const current = await getDashboard(client, userId, id);
+    // A draft from another tab may predate publication. Never silently rebase
+    // it on the current visibility, even for clients that omit the revision.
+    const { expectedRevision, ...changes } = patch;
+    const conflict = () => new DashboardError(409, 'REVISION_CONFLICT', 'This dashboard changed. Reload it before saving.');
+    if (expectedRevision !== current.revision) throw conflict();
     // Each supplied map is a snapshot (including removals). Omitted fields survive partial PUTs.
-    const updated = { ...current, ...patch };
+    const updated = { ...current, ...changes };
     validateDashboardState(updated);
     const nextId = normalizeNextId(updated.nextId, updated.components);
     if (updated.isPublic) publicDashboardContent(updated);
@@ -136,11 +142,13 @@ export function updateDashboard(pool: Pool, userId: number, id: number, patch: U
     const result = await client.query<DashboardLayout>(
       `UPDATE dashboard_layouts
        SET name = $3, position = $4, col_override = $5, layouts = $6, components = $7, next_id = $8, is_default = $9,
-           is_public = $10, public_slug = $11, published_at = CASE WHEN $10 THEN COALESCE(published_at, NOW()) END
-       WHERE user_id = $1 AND id = $2 RETURNING ${columns}`,
+           is_public = $10, public_slug = $11, published_at = CASE WHEN $10 THEN COALESCE(published_at, NOW()) END,
+           revision = revision + 1
+       WHERE user_id = $1 AND id = $2 AND revision = $12 RETURNING ${columns}`,
       [userId, id, updated.name, updated.position, updated.colOverride, updated.layouts,
-        updated.components, nextId, updated.isDefault, updated.isPublic, slug]
+        updated.components, nextId, updated.isDefault, updated.isPublic, slug, expectedRevision]
     );
+    if (!result.rowCount) throw conflict();
     return result.rows[0];
   });
 }

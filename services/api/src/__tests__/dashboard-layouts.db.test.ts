@@ -80,10 +80,15 @@ describe.skipIf(!enabled)('dashboard storage', () => {
     return response.json().data;
   };
   const list = async (user = 1) => (await call('GET', '', undefined, user)).json().data.layouts;
+  const update = (id: number, expectedRevision: number, patch: object, user = 1) =>
+    call('PUT', '/' + id, { ...patch, expectedRevision }, user);
 
   beforeAll(async () => {
     await pool.query(`CREATE SCHEMA ${schema}`);
-    for (const filename of ['0011_create_users_table.sql', '0916_create_dashboard_layouts.sql', '0917_dashboard_sharing.sql']) {
+    for (const filename of [
+      '0011_create_users_table.sql', '0916_create_dashboard_layouts.sql',
+      '0917_dashboard_sharing.sql', '0918_dashboard_layout_revisions.sql',
+    ]) {
       await pool.query(readFileSync(join(__dirname, '../../migrations/seq', filename), 'utf8'));
     }
   });
@@ -110,7 +115,7 @@ describe.skipIf(!enabled)('dashboard storage', () => {
     expect(response.statusCode, response.body).toBe(201);
     const saved = response.json().data;
     expect(saved).toEqual({
-      ...body, id: 1, position: 0, createdAt: expect.any(String), updatedAt: expect.any(String),
+      ...body, id: 1, revision: 1, position: 0, createdAt: expect.any(String), updatedAt: expect.any(String),
       isPublic: false, publicSlug: null, publishedAt: null, viewCount: 0, forkCount: 0,
     });
     const components = {
@@ -122,15 +127,16 @@ describe.skipIf(!enabled)('dashboard storage', () => {
       ...layouts,
       lg: [{ ...item, x: 1, w: 3, h: 6, moved: true }, { ...item, i: 'widget-2', y: 6 }, { ...item, i: 'widget-5', y: 10 }],
     };
-    const edit = await call('PUT', '/1', { layouts: changed, components, colOverride: null });
+    const edit = await update(1, saved.revision, { layouts: changed, components, colOverride: null });
     expect(edit.statusCode, edit.body).toBe(200);
-    expect((await call('PUT', '/1', { name: 'Renamed' })).statusCode).toBe(200);
+    expect((await update(1, edit.json().data.revision, { name: 'Renamed' })).statusCode).toBe(200);
     const fetched = (await call('GET', '/1')).json().data;
     expect(fetched).toEqual({
-      ...saved, name: 'Renamed', layouts: changed, components, colOverride: null, nextId: 6, updatedAt: expect.any(String),
+      ...saved, revision: 3, name: 'Renamed', layouts: changed, components, colOverride: null, nextId: 6,
+      updatedAt: expect.any(String),
     });
     expect(Date.parse(fetched.updatedAt)).toBeGreaterThanOrEqual(Date.parse(saved.updatedAt));
-    expect((await call('PUT', '/1', { components: {} })).statusCode).toBe(400);
+    expect((await update(1, fetched.revision, { components: {} })).statusCode).toBe(400);
     expect(await list()).toEqual([fetched]);
   });
 
@@ -154,32 +160,37 @@ describe.skipIf(!enabled)('dashboard storage', () => {
     const first = await create('First', true);
     const second = await create('Second');
     const third = await create('Third');
-    const conflict = await call('PUT', '/3', { name: ' First ', isDefault: true, position: 0 });
+    const conflict = await update(3, third.revision, { name: ' First ', isDefault: true, position: 0 });
     expect(conflict.statusCode).toBe(409);
     expect(conflict.json().error.code).toBe('DUPLICATE_DASHBOARD_NAME');
     expect((await call('POST', '', { name: 'First', isDefault: true })).statusCode).toBe(409);
-    expect((await call('PUT', '/1', { position: 3 })).statusCode).toBe(400);
+    expect((await update(1, first.revision, { position: 3 })).statusCode).toBe(400);
     expect(await list()).toEqual([first, second, third]);
 
-    expect((await call('PUT', '/3', { isDefault: true, position: 0 })).statusCode).toBe(200);
+    expect((await update(3, third.revision, { isDefault: true, position: 0 })).statusCode).toBe(200);
     expect(await list()).toMatchObject([
-      { id: 3, position: 0, isDefault: true }, { id: 1, position: 1, isDefault: false }, { id: 2, position: 2 },
+      { id: 3, position: 0, isDefault: true, revision: 2 }, { id: 1, position: 1, isDefault: false, revision: 1 },
+      { id: 2, position: 2, revision: 1 },
     ]);
-    expect((await call('PUT', '/3', { position: 2 })).statusCode).toBe(200);
+    expect((await update(3, 2, { position: 2 })).statusCode).toBe(200);
     expect((await call('DELETE', '/1')).json().data).toEqual({ message: 'Dashboard deleted' });
     expect((await call('GET', '/1')).statusCode).toBe(404);
     expect(await list()).toMatchObject([{ id: 2, position: 0 }, { id: 3, position: 1, isDefault: true }]);
   });
 
-  it('serializes competing creations and partial edits without losing settings', async () => {
+  it('serializes competing creations and allows only one writer at a given revision', async () => {
     const responses = await Promise.all(Array.from({ length: 11 }, (_, i) =>
       call('POST', '', { name: 'Layout ' + i, isDefault: true })
     ));
     expect(responses.filter((r) => r.statusCode === 201)).toHaveLength(10);
     expect(responses.find((r) => r.statusCode === 400)?.json().error.code).toBe('LIMIT_EXCEEDED');
     expect((await list()).filter((row: { isDefault: boolean }) => row.isDefault)).toHaveLength(1);
-    await Promise.all([call('PUT', '/1', { name: 'Updated' }), call('PUT', '/1', { colOverride: 4 })]);
-    expect((await call('GET', '/1')).json().data).toMatchObject({ name: 'Updated', colOverride: 4 });
+    const edits = await Promise.all([update(1, 1, { name: 'First' }), update(1, 1, { name: 'Second' })]);
+    expect(edits.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(edits.find((r) => r.statusCode === 409)?.json().error.code).toBe('REVISION_CONFLICT');
+    const winner = edits.find((r) => r.statusCode === 200)!.json().data;
+    expect(winner.revision).toBe(2);
+    expect((await call('GET', '/1')).json().data).toEqual(winner);
   });
 
   it('filters visible comments by author separately from name owner and counts only matching clubs', async () => {
@@ -208,8 +219,8 @@ describe.skipIf(!enabled)('dashboard storage', () => {
     expect(response.statusCode, response.body).toBe(200);
     return response.json().data;
   };
-  const publish = async (id: number, patch: object = {}, user = 1) => {
-    const response = await call('PUT', '/' + id, { ...patch, isPublic: true }, user);
+  const publish = async (id: number, patch: object = {}, user = 1, revision = 1) => {
+    const response = await update(id, revision, { ...patch, isPublic: true }, user);
     expect(response.statusCode, response.body).toBe(200);
     return response.json().data;
   };
@@ -253,9 +264,9 @@ describe.skipIf(!enabled)('dashboard storage', () => {
     });
     expect((await call('GET', '/1', undefined, 2)).statusCode).toBe(404);
     expect((await call('PUT', '/1', { isPublic: false }, 2)).statusCode).toBe(404);
-    expect((await call('PUT', '/1', { name: 'Updated', colOverride: null })).statusCode).toBe(200);
+    expect((await update(1, shared.revision, { name: 'Updated', colOverride: null })).statusCode).toBe(200);
     expect((await call('GET', path, undefined, 0)).json().data).toMatchObject({ name: 'Updated', colOverride: null });
-    expect((await call('PUT', '/1', { isPublic: false })).json().data.isPublic).toBe(false);
+    expect((await update(1, 3, { isPublic: false })).json().data.isPublic).toBe(false);
     expect((await publicPage()).layouts).toEqual([]);
     expect((await call('GET', path, undefined, 0)).statusCode).toBe(404);
     expect((await call('GET', path, undefined, 2)).statusCode).toBe(404);
@@ -263,23 +274,55 @@ describe.skipIf(!enabled)('dashboard storage', () => {
     expect(await list(2)).toEqual([]);
     expect((await list())[0].components).toEqual(privateContent.components);
     // Saving a further private edit can't accidentally restore the old link.
-    const privateEdit = await call('PUT', '/1', { name: 'Private again' });
+    const privateEdit = await update(1, 4, { name: 'Private again' });
     expect(privateEdit.json().data).toMatchObject({ isPublic: false, publishedAt: null });
     expect((await call('GET', path, undefined, 0)).statusCode).toBe(404);
-    expect((await publish(mine.id)).publicSlug).toBe(shared.publicSlug);
+    expect((await publish(mine.id, {}, 1, privateEdit.json().data.revision)).publicSlug).toBe(shared.publicSlug);
     const republished = await call('GET', path, undefined, 0);
     expect(republished.headers['cache-control']).toBe('no-store');
     expect(republished.json().data.name).toBe('Private again');
   });
 
+  it('blocks stale private drafts after publication and stale public drafts after unpublishing', async () => {
+    const firstTab = await create('First');
+    const secondTab = (await call('GET', '/1')).json().data;
+    expect(secondTab.revision).toBe(firstTab.revision);
+    const draft = { ...content, name: 'Private work', isDefault: true };
+    const published = await publish(firstTab.id, {}, 1, firstTab.revision);
+    expect(published.revision).toBe(2);
+    const path = '/public/' + published.publicSlug;
+    const detail = (await call('GET', path, undefined, 0)).json().data;
+    expect(detail).not.toHaveProperty('revision');
+    expect((await publicPage()).layouts[0]).not.toHaveProperty('revision');
+    expect((await call('POST', path + '/fork', undefined, 2)).statusCode).toBe(201);
+    const edited = await update(1, published.revision, { name: 'Published edit' });
+    expect(edited.json().data).toMatchObject({ revision: 3, viewCount: 1, forkCount: 1 });
+    for (const result of [
+      await update(1, secondTab.revision, draft),
+      await call('PUT', '/1', draft),
+      await call('PUT', '/1', { components: draft.components }),
+      await update(1, published.revision, { isPublic: false }),
+    ]) {
+      expect(result.statusCode).toBe(409);
+      expect(result.json().error.code).toBe('REVISION_CONFLICT');
+    }
+    expect((await call('GET', path, undefined, 0)).json().data).toMatchObject({ name: 'Published edit', widgetCount: 0 });
+    const unpublished = await update(1, 3, { isPublic: false });
+    expect(unpublished.json().data).toMatchObject({ revision: 4, isPublic: false });
+    expect((await update(1, 3, { ...draft, isPublic: true })).statusCode).toBe(409);
+    expect((await call('PUT', '/1', { isPublic: true })).statusCode).toBe(409);
+    expect((await call('GET', path, undefined, 0)).statusCode).toBe(404);
+    expect(await list()).toEqual([unpublished.json().data]);
+  });
+
   it('rejects unsafe publication or live edits without changing private or published state', async () => {
     const mine = await create('Draft');
     const unsafe = { components: { a: { type: 'name-view', name: 'Name', submittedName: '../other', query: '' } } };
-    expect((await call('PUT', '/1', { ...unsafe, isPublic: true })).statusCode).toBe(400);
+    expect((await update(1, mine.revision, { ...unsafe, isPublic: true })).statusCode).toBe(400);
     expect(await list()).toEqual([mine]);
     expect((await publicPage()).layouts).toEqual([]);
     const shared = await publish(mine.id);
-    expect((await call('PUT', '/1', unsafe)).statusCode).toBe(400);
+    expect((await update(1, shared.revision, unsafe)).statusCode).toBe(400);
     expect(await list()).toEqual([shared]);
   });
 
@@ -308,7 +351,7 @@ describe.skipIf(!enabled)('dashboard storage', () => {
     for (const user of [1, 0, 0, 2, 2]) {
       expect((await call('GET', path, undefined, user)).statusCode).toBe(200);
     }
-    expect((await list())[0]).toMatchObject({ viewCount: 2, updatedAt: shared.updatedAt });
+    expect((await list())[0]).toMatchObject({ viewCount: 2, updatedAt: shared.updatedAt, revision: shared.revision });
     const fork = (user: number) => call('POST', path + '/fork', undefined, user);
     expect((await fork(0)).statusCode).toBe(401);
     expect((await fork(1)).statusCode).toBe(409);
@@ -318,15 +361,15 @@ describe.skipIf(!enabled)('dashboard storage', () => {
     const copy = response.json().data;
     expect(copy.components).toEqual(content.components);
     expect(copy).toMatchObject({
-      ...content, position: 1, isDefault: false, isPublic: false, publicSlug: null, publishedAt: null,
+      ...content, revision: 1, position: 1, isDefault: false, isPublic: false, publicSlug: null, publishedAt: null,
       viewCount: 0, forkCount: 0,
     });
     expect(await list(2)).toEqual([existing, copy]);
     expect((await call('GET', '/' + copy.id)).statusCode).toBe(404);
     expect((await fork(2)).json().data.name).not.toBe(copy.name);
     expect((await publicPage()).layouts).toMatchObject([{ viewCount: 2, forkCount: 2 }]);
-    expect((await call('PUT', '/' + copy.id, { colOverride: 4 }, 2)).statusCode).toBe(200);
-    expect((await list())[0]).toMatchObject({ ...privateContent, forkCount: 2 });
+    expect((await update(copy.id, copy.revision, { colOverride: 4 }, 2)).statusCode).toBe(200);
+    expect((await list())[0]).toMatchObject({ ...privateContent, forkCount: 2, revision: shared.revision });
     expect((await call('DELETE', '/1')).statusCode).toBe(200);
     expect((await call('GET', '/' + copy.id, undefined, 2)).json().data).toMatchObject({ ...content, colOverride: 4 });
     expect((await publicPage()).layouts).toEqual([]);

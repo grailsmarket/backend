@@ -117,7 +117,9 @@ export const CreateDashboardSchema = Dashboard.refine(storable, 'Invalid dashboa
 export const UpdateDashboardSchema = Dashboard.partial().extend({
   position: z.number().int().min(0).max(MAX_DASHBOARDS_PER_USER - 1).optional(),
   isPublic: z.boolean().optional(),
-}).refine((body) => Object.keys(body).length > 0, 'No fields to update')
+  // Missing preconditions get the same 409 as stale revisions, after the ownership check.
+  expectedRevision: z.number().int().positive().max(2_147_483_647).optional(),
+}).refine((body) => Object.keys(body).some((key) => key !== 'expectedRevision'), 'No fields to update')
   .refine(storable, 'Invalid dashboard data');
 
 export type CreateDashboard = z.infer<typeof CreateDashboardSchema>;
