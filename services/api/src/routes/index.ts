@@ -11,6 +11,7 @@ import { profilesRoutes } from './profiles';
 import { authRoutes } from './auth';
 import { usersRoutes } from './users';
 import { watchlistRoutes } from './watchlist';
+import { dashboardLayoutsRoutes } from './dashboard-layouts';
 import { notificationsRoutes } from './notifications';
 import { websocketRoutes } from './websocket';
 import { clubsRoutes } from './clubs';
@@ -54,6 +55,7 @@ export function registerRoutes(fastify: FastifyInstance) {
   fastify.register(usersRoutes, { prefix: '/api/v1/users' });
   fastify.register(verificationRoutes, { prefix: '/api/v1/verification' });
   fastify.register(watchlistRoutes, { prefix: '/api/v1/watchlist' });
+  fastify.register(dashboardLayoutsRoutes, { prefix: '/api/v1/dashboard-layouts' });
   fastify.register(notificationsRoutes, { prefix: '/api/v1/notifications' });
   fastify.register(votesRoutes, { prefix: '/api/v1/votes' });
   fastify.register(searchRoutes, { prefix: '/api/v1/search' });

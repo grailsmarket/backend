@@ -24,12 +24,10 @@ const ListCommentsQuerySchema = z.object({
 
 const ADDRESS_RE = /^0x[a-fA-F0-9]{40}$/;
 
+const FeedAddress = z.string().regex(ADDRESS_RE, 'Invalid address').transform((s) => s.toLowerCase());
 const FeedQuerySchema = z.object({
-  owner: z
-    .string()
-    .regex(ADDRESS_RE, 'Invalid address')
-    .transform((s) => s.toLowerCase())
-    .optional(),
+  owner: FeedAddress.optional(),
+  author: FeedAddress.optional(),
   clubs: z
     .string()
     .trim()
@@ -282,11 +280,11 @@ export async function commentsRoutes(fastify: FastifyInstance) {
   /**
    * GET /api/v1/comments/feed
    * Global page-paginated feed of visible comments site-wide. Newest first.
-   * Optional filters: owner address, clubs (comma-separated). Public, no auth.
+   * Optional filters: name owner, comment author, clubs, authenticated watchlist.
    */
   fastify.get('/feed', { preHandler: optionalAuth }, async (request, reply) => {
     try {
-      const { owner, clubs, watchlist, list_id, page, limit } = FeedQuerySchema.parse(request.query);
+      const { owner, author, clubs, watchlist, list_id, page, limit } = FeedQuerySchema.parse(request.query);
       const offset = (page - 1) * limit;
 
       // The watchlist filter needs an authenticated user to resolve their list.
@@ -306,6 +304,10 @@ export async function commentsRoutes(fastify: FastifyInstance) {
       if (owner) {
         filterParams.push(owner);
         where.push(`en.owner_address = $${filterParams.length}`);
+      }
+      if (author) {
+        filterParams.push(author);
+        where.push(`c.user_id = (SELECT id FROM users WHERE address = $${filterParams.length})`);
       }
       if (clubs) {
         filterParams.push(clubs);
