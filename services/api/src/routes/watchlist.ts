@@ -4,6 +4,7 @@ import { getPostgresPool, type APIResponse, getElasticsearchClient, sqlExpiryPha
 import { requireAuth } from '../middleware/auth';
 import { buildSearchResults } from '../utils/response-builder';
 import { buildESQuery } from '../utils/elasticsearch-filters';
+import { sqlNameSearchPattern } from '../utils/name-search';
 import { fetchExportData, exportRowsToCSV, CSV_HEADERS, MAX_EXPORT_ROWS } from '../utils/csv-export';
 
 const AddToWatchlistSchema = z.object({
@@ -1605,10 +1606,11 @@ export async function watchlistRoutes(fastify: FastifyInstance) {
           paramCount++;
         }
 
-        // Search query filter
-        if (query.q && query.q !== '*') {
+        // Search query filter (same matching as Elasticsearch, see utils/name-search.ts)
+        const searchPattern = query.q && query.q !== '*' ? sqlNameSearchPattern(query.q) : null;
+        if (searchPattern) {
           whereConditions.push(`LOWER(en.name) LIKE $${paramCount}`);
-          params.push(`%${query.q.toLowerCase()}%`);
+          params.push(searchPattern);
           paramCount++;
         }
 

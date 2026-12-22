@@ -473,6 +473,8 @@ Event-type, platform, price, and watchlist filters are independent — all must 
 
 **Pagination:** `page` (default: 1), `limit` (default: 20, max: 100)
 
+**Text search (`q`):** strict substring match on the label (the name without `.eth`), the same in Elasticsearch and in the PostgreSQL fallback, for `/search` and `/watchlist/search`. No fuzzy or ngram-overlap matching and no `min_score`. Ranking (when no `sortBy`): exact name, then starts with, then contains, then shorter names. Defined in `src/utils/name-search.ts`.
+
 **Sorting:** `sortBy` + `sortOrder` (asc/desc)
 
 ### Search Filters

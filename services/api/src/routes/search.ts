@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { getPostgresPool, getElasticsearchClient, config, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName, sqlDisplayedListing, sqlDisplayedListingPriceEthWei, getEthUsdPrice } from '../../../shared/src';
 import { buildSearchResults, createUnregisteredPlaceholder, registrationFields, type SearchResult } from '../utils/response-builder';
-import { buildESFilters, buildESSort, calculateMinScore, buildESQuery } from '../utils/elasticsearch-filters';
+import { buildESFilters, buildESSort, buildESQuery } from '../utils/elasticsearch-filters';
+import { sqlNameSearchPattern } from '../utils/name-search';
 import { optionalAuth } from '../middleware/auth';
 import { getNonNormalizedNames } from '../services/non-normalized-names';
 import { fetchExportData, exportRowsToCSV, CSV_HEADERS, MAX_EXPORT_ROWS } from '../utils/csv-export';
@@ -409,8 +410,6 @@ export async function searchRoutes(fastify: FastifyInstance) {
       resolvedOwnerAddress,
     });
 
-    const minScore = calculateMinScore(q);
-
     const esQuery = {
       index: 'ens_names',
       body: {
@@ -420,7 +419,6 @@ export async function searchRoutes(fastify: FastifyInstance) {
             filter,
           },
         },
-        min_score: minScore,
         from,
         size: limit,
         sort,
@@ -667,9 +665,9 @@ export async function searchRoutes(fastify: FastifyInstance) {
         }
       }
 
-      // Add name search condition
-      if (q && q.trim()) {
-        const searchPattern = `%${q.toLowerCase()}%`;
+      // Add name search condition (same matching as Elasticsearch, see utils/name-search.ts)
+      const searchPattern = q ? sqlNameSearchPattern(q) : null;
+      if (searchPattern) {
         whereConditions.push(`LOWER(${nameCol}) LIKE $${paramCount}`);
         params.push(searchPattern);
         paramCount++;
