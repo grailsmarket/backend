@@ -36,6 +36,10 @@ const layouts = {
 describe('dashboard widget settings', () => {
   it.each([
     { type: 'domains', viewType: 'grid', filters, filtersOpen: true },
+    { type: 'premium', viewType: 'list', filters: { ...filters, status: ['Premium'], sort: 'expiry_date_desc' }, filtersOpen: false },
+    { type: 'sales-floor-chart', period: '24h', category: '999' },
+    { type: 'sales-floor-chart', period: '7d', category: null },
+    { type: 'sales-floor-chart', period: '30d', category: '100k_club' },
     { type: 'ai-search', viewType: 'list', filters: { ...filters, aiSearch: true }, filtersOpen: false },
     { type: 'top-sales', period: '24h', source: 'grails', category: '999' },
     { type: 'top-offers', period: '7d', source: 'opensea', category: null },
@@ -69,6 +73,10 @@ describe('dashboard widget settings', () => {
 
   it.each([
     { type: 'unknown' },
+    { type: 'premium', viewType: 'grid', filtersOpen: false },
+    { type: 'sales-floor-chart', period: '1d', category: '999' },
+    { type: 'sales-floor-chart', period: 'all', category: null },
+    { type: 'sales-floor-chart', period: '24h', category: '999,10k' },
     { type: 'domains', viewType: 'grid', filters: [], filtersOpen: true },
     { type: 'ai-search', viewType: 'list', filters: { search: 'bad\u0000query' }, filtersOpen: false },
     { type: 'sales-chart', period: '5d', category: null },

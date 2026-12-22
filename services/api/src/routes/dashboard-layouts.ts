@@ -38,6 +38,14 @@ export async function dashboardLayoutsRoutes(fastify: FastifyInstance) {
     reply.header('Cache-Control', 'no-store');
   });
 
+  // Escape markup delimiters on the wire, including gallery, legacy and fork
+  // responses. JSON.parse restores the exact title on every round trip.
+  fastify.addHook('onSend', async (_request, _reply, payload) => {
+    if (typeof payload !== 'string') return payload;
+    return payload.replace(/[<>&\u2028\u2029]/g, (char) =>
+      '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  });
+
   fastify.setErrorHandler((error, request, reply) => {
     const meta = { timestamp: new Date().toISOString() };
     if (error instanceof z.ZodError) {

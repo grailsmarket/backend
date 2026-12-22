@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { SalesFloorQuery } from '../schemas/sales-floor';
 import { getPostgresPool, type APIResponse, CURRENCY_ADDRESSES, sqlOfferIsPublic } from '../../../shared/src';
 import { buildClubsCondition, parseClubsFilter } from '../utils/club-filter';
 
@@ -37,6 +38,78 @@ function getTimeConfig(period: string): TimeConfig {
 
 export async function chartsRoutes(fastify: FastifyInstance) {
   const pool = getPostgresPool();
+
+  fastify.get('/sales-floor', async (request, reply) => {
+    const query = SalesFloorQuery.safeParse(request.query);
+    if (!query.success) {
+      return reply.status(400).send({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Select one club and a period of 1d, 7d or 30d' },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
+
+    const { club, period } = query.data;
+    const hours = { '1d': 24, '7d': 168, '30d': 720 }[period];
+    const limit = 2000;
+    try {
+      // Read both series at the same instant. Limit the most recent sales
+      // before sorting chronologically, keeping the extra row to flag overflow.
+      const { rows } = await pool.query<
+        | { kind: 'sale'; date: Date; name: string; price_wei: string }
+        | { kind: 'floor'; date: Date; name: null; price_wei: string | null }
+      >(
+        `WITH recent AS (
+           SELECT s.id, s.sale_date AS date, en.name, s.sale_price_wei AS price_wei
+           FROM sales s JOIN ens_names en ON en.id = s.ens_name_id
+           WHERE en.clubs @> ARRAY[$1]::text[]
+             AND s.sale_date BETWEEN NOW() - $2 * INTERVAL '1 hour' AND NOW()
+             AND s.currency_address IN ($3, $4)
+           ORDER BY s.sale_date DESC, s.id DESC
+           LIMIT $5
+         )
+         SELECT 'sale' AS kind, date, name, price_wei, id FROM recent
+         UNION ALL
+         SELECT 'floor', observed_at, NULL, price_wei, NULL
+         FROM club_floor_history
+         WHERE club_name = $1
+           AND sample_hour >= date_trunc('hour', NOW(), 'UTC') - $2 * INTERVAL '1 hour'
+           AND observed_at BETWEEN NOW() - $2 * INTERVAL '1 hour' AND NOW()
+         ORDER BY date, id`,
+        [club, hours, CURRENCY_ADDRESSES.ETH, CURRENCY_ADDRESSES.WETH, limit + 1],
+      );
+      const sales = [];
+      const floor = [];
+      const hour = 3_600_000;
+      let previousHour: number | undefined;
+      for (const row of rows) {
+        const date = row.date.toISOString();
+        if (row.kind === 'sale') {
+          sales.push({ date, name: row.name, price_wei: row.price_wei });
+        } else {
+          // A missed worker run must break the line just like an empty market.
+          const currentHour = Math.floor(row.date.getTime() / hour);
+          if (previousHour !== undefined && currentHour > previousHour + 1) {
+            floor.push({ date: new Date((previousHour + 1) * hour).toISOString(), price_wei: null });
+          }
+          floor.push({ date, price_wei: row.price_wei });
+          previousHour = currentHour;
+        }
+      }
+      return reply.header('Cache-Control', 'public, max-age=60').send({
+        success: true,
+        data: { club, period, sales: sales.slice(-limit), floor, truncated: sales.length > limit },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    } catch (error) {
+      request.log.error({ err: error }, 'Sales and floor chart failed');
+      return reply.status(500).send({
+        success: false,
+        error: { code: 'INTERNAL_ERROR', message: 'Failed to fetch sales and floor prices' },
+        meta: { timestamp: new Date().toISOString() },
+      });
+    }
+  });
 
   /**
    * GET /charts/sales

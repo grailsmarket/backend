@@ -242,6 +242,39 @@ describe.skipIf(!enabled)('dashboard storage', () => {
     },
   };
 
+  it('escapes titles on the wire and preserves both market widgets through publication and copying', async () => {
+    const name = 'Tom & Jerry <test> 🌈\u2028line\u2029end';
+    const components = {
+      p: { type: 'premium', name: 'A < B & C', viewType: 'list', filtersOpen: false,
+        filters: { status: ['Premium'], sort: 'expiry_date_desc' } },
+      c: { type: 'sales-floor-chart', name: '</script> & "quotes"', period: '24h', category: '999' },
+    };
+    const created = await call('POST', '', { name, components });
+    expect(created.statusCode).toBe(201);
+    const shared = await publish(created.json().data.id, {
+      components: { ...components, p: { ...components.p, filters: { ...components.p.filters, privateData: 'hidden' } } },
+    });
+    const path = '/public/' + shared.publicSlug;
+    const gallery = await call('GET', '/public', undefined, 0);
+    expect(gallery.body).not.toMatch(/[<>&]/);
+    expect(gallery.json().data.layouts[0].name).toBe(name);
+    const copy = await call('POST', path + '/fork', undefined, 2);
+    expect(copy.statusCode).toBe(201);
+    const forkName = name + ' (forked)';
+    for (const [response, title] of [
+      [created, name],
+      [await call('GET', path, undefined, 0), name],
+      [copy, forkName],
+      [await call('GET', '/' + copy.json().data.id, undefined, 2), forkName],
+    ] as const) {
+      expect(response.headers['content-type']).toContain('application/json');
+      expect(response.body).not.toMatch(/[<>&\u2028\u2029]/);
+      expect(response.body).toContain('\\u003c/script\\u003e');
+      expect(response.json().data.name).toBe(title);
+      expect(response.json().data.components).toEqual(components);
+    }
+  });
+
   it('only publishes by owner opt-in and exposes a summary and sanitized live layout', async () => {
     const mine = await create('Showcase', true);
     expect(mine).toMatchObject({ isPublic: false, publicSlug: null, publishedAt: null });
