@@ -4,6 +4,7 @@
  */
 
 import { esExpiryPhaseQuery, esWithinGracePeriodQuery, ETH_LIKE_CURRENCIES, USDC_ADDRESS, ethWeiToUsdcUnits } from '../../../shared/src';
+import { esNameSearchClause } from './name-search';
 
 export interface ESFilterOptions {
   // Search query
@@ -109,7 +110,6 @@ export interface ESQueryResult {
   must: any[];
   filter: any[];
   sort: any[];
-  minScore?: number;
 }
 
 /**
@@ -280,23 +280,10 @@ export function buildESFilters(options: ESFilterOptions): { must: any[]; filter:
     });
   }
 
-  // Search query
-  if (q) {
-    const normalizedQuery = q.toLowerCase();
-    const queryWithEth = normalizedQuery.endsWith('.eth') ? normalizedQuery : `${normalizedQuery}.eth`;
-
-    must.push({
-      bool: {
-        should: [
-          { term: { 'name.keyword': { value: queryWithEth, boost: 1000 } } },
-          { term: { 'name.keyword': { value: normalizedQuery, boost: 1000 } } },
-          { match: { name: { query: q, boost: 10 } } },
-          { prefix: { name: { value: q, boost: 5 } } },
-          { match: { 'name.ngram': { query: q, boost: 1 } } },
-        ],
-        minimum_should_match: 1,
-      },
-    });
+  // Search query: names whose label contains q (see utils/name-search.ts)
+  const nameSearch = q ? esNameSearchClause(q) : null;
+  if (nameSearch) {
+    must.push(nameSearch);
   }
 
   // Price filters. `price` is in the listing currency's smallest unit, so each currency gets
@@ -772,7 +759,9 @@ export function buildESSort(options: {
       sort.push({ [sortBy]: { order } });
     }
   } else if (q) {
+    // Within a score tier (exact, starts with, contains), shorter names are closer matches
     sort.push({ _score: { order: 'desc' } });
+    sort.push({ character_count: { order: 'asc', missing: '_last' } });
     sort.push({ 'name.keyword': { order: 'asc' } });
   } else if (resolvedOwnerAddress) {
     sort.push({ 'name.keyword': { order: 'asc' } });
@@ -786,28 +775,12 @@ export function buildESSort(options: {
 }
 
 /**
- * Calculate minimum score based on query length
- */
-export function calculateMinScore(q?: string): number | undefined {
-  if (!q) return undefined;
-
-  if (q.length <= 3) {
-    return 1.0;
-  } else if (q.length <= 5) {
-    return 5.0;
-  } else {
-    return 20.0;
-  }
-}
-
-/**
  * Build complete ES query object
  */
 export function buildESQuery(options: ESFilterOptions & { from?: number }): {
   index: string;
   body: {
     query: { bool: { must: any[]; filter: any[] } };
-    min_score?: number;
     from: number;
     size: number;
     sort: any[];
@@ -820,7 +793,6 @@ export function buildESQuery(options: ESFilterOptions & { from?: number }): {
     q: options.q,
     resolvedOwnerAddress: options.resolvedOwnerAddress,
   });
-  const minScore = calculateMinScore(options.q);
   const from = options.from ?? ((options.page ?? 1) - 1) * (options.limit ?? 20);
   const size = options.limit ?? 20;
 
@@ -833,7 +805,6 @@ export function buildESQuery(options: ESFilterOptions & { from?: number }): {
           filter,
         },
       },
-      min_score: minScore,
       from,
       size,
       sort,

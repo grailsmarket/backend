@@ -19,7 +19,7 @@ The API provides powerful Elasticsearch-powered search with comprehensive filter
 **Query Parameters:**
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| q | string | "*" | Search query (supports wildcards, fuzzy matching) |
+| q | string | "*" | Search query: names whose label contains it (no fuzzy matching) |
 | page | number | 1 | Page number for pagination |
 | limit | number | 20 | Results per page (max: 100) |
 
@@ -157,23 +157,12 @@ GET /api/v1/names/search?q=vitalik.eth
 
 ### Partial Match
 
-Uses n-gram analysis for substring matching:
+Returns names whose label (the name without `.eth`) contains the query exactly. There is no fuzzy or typo-tolerant matching. Results rank exact name first, then names starting with the query, then names containing it, with shorter names first. A one-character query matches names starting with it.
 
 <CodeBlock title="Find names containing 'cool'">
 ```bash
 GET /api/v1/names/search?q=cool
-# Returns: coolname.eth, mycoolname.eth, coolest.eth, etc.
-```
-</CodeBlock>
-
-### Fuzzy Search
-
-Automatically handles typos and similar names:
-
-<CodeBlock title="Find similar names (typo-tolerant)">
-```bash
-GET /api/v1/names/search?q=vitalick
-# Returns: vitalik.eth (tolerates one character difference)
+# Returns: cool.eth, coolest.eth, coolname.eth, mycoolname.eth, etc.
 ```
 </CodeBlock>
 
