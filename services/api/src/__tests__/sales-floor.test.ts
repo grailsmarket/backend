@@ -69,14 +69,28 @@ describe.skipIf(!enabled)('sales and floor history', () => {
         (3,'3','eth'), (4,'4','eth'), (5,'5','eth');
       INSERT INTO listings VALUES (1,'6','eth','sold',NULL), (1,'7','eth','active',NOW() - interval '1 second');
     `);
-    expect(await refreshClubFloor(pool, '999')).toBe('99');
+    expect(await refreshClubFloor(pool, '999')).toEqual({ floorPrice: '99' });
     expect((await pool.query("SELECT floor_price_currency FROM clubs WHERE name = '999'")).rows[0].floor_price_currency)
       .toBe(currencies.WETH);
     await pool.query('TRUNCATE listings');
-    expect(await refreshClubFloor(pool, '999')).toBeNull();
-    expect(await refreshClubFloor(pool, 'other')).toBeNull();
+    expect(await refreshClubFloor(pool, '999')).toEqual({ floorPrice: null });
+    expect(await refreshClubFloor(pool, 'other')).toEqual({ floorPrice: null });
     expect((await get('club=999')).json().data.floor).toEqual([{ date: expect.any(String), price_wei: '99' }]);
     expect((await get('club=other')).json().data.floor).toEqual([{ date: expect.any(String), price_wei: null }]);
+  });
+
+  it('still updates the floor when the history sample cannot be written', async () => {
+    await pool.query("INSERT INTO listings VALUES (1,'7','eth')");
+    await pool.query('ALTER TABLE club_floor_history RENAME TO club_floor_history_unavailable');
+    try {
+      const { floorPrice, historyError } = await refreshClubFloor(pool, '999');
+      expect(floorPrice).toBe('7');
+      expect(historyError).toBeInstanceOf(Error);
+      expect((await pool.query("SELECT floor_price_wei FROM clubs WHERE name = '999'")).rows[0].floor_price_wei)
+        .toBe('7');
+    } finally {
+      await pool.query('ALTER TABLE club_floor_history_unavailable RENAME TO club_floor_history');
+    }
   });
 
   it('includes mixed-case WETH in both sales and floor snapshots', async () => {

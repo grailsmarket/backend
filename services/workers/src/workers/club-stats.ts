@@ -27,7 +27,10 @@ async function recalculateFloorPrice(clubName: string): Promise<void> {
   logger.info({ clubName }, 'Recalculating floor price for club');
 
   try {
-    const floorPrice = await refreshClubFloor(pool, clubName);
+    const { floorPrice, historyError } = await refreshClubFloor(pool, clubName);
+    if (historyError) {
+      logger.warn({ error: historyError, clubName }, 'Updated club floor price but failed to record floor history');
+    }
     logger.info({ clubName, floorPrice }, 'Updated club floor price');
   } catch (error) {
     logger.error({ error, clubName }, 'Error recalculating floor price');

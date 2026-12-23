@@ -1,9 +1,17 @@
 import type { Pool } from 'pg';
 import { CURRENCY_ADDRESSES } from '../config';
 
+export interface ClubFloorRefresh {
+  floorPrice: string | null;
+  /** Set when the floor was saved but its hourly history sample was not. */
+  historyError?: unknown;
+}
+
 // The hourly club job and listing removal jobs both recalculate the floor.
 // Keep the first observation per UTC hour even if a job runs twice.
-export async function refreshClubFloor(pool: Pool, club: string) {
+// The history sample is written in its own step, so a failed sample never
+// blocks the floor update that club pages and the other club stats rely on.
+export async function refreshClubFloor(pool: Pool, club: string): Promise<ClubFloorRefresh> {
   const result = await pool.query<{ floor_price_wei: string | null }>(
     `WITH cheapest AS (
        SELECT l.price_wei, LOWER(l.currency_address) AS currency_address
@@ -18,19 +26,26 @@ export async function refreshClubFloor(pool: Pool, club: string) {
          AND (e.expiry_date IS NULL OR e.expiry_date > NOW())
        ORDER BY l.price_wei::numeric, l.currency_address
        LIMIT 1
-     ), updated AS (
-       UPDATE clubs
-       SET (floor_price_wei, floor_price_currency) = (SELECT price_wei, currency_address FROM cheapest),
-           last_floor_update = NOW()
-       WHERE name = $1
-       RETURNING name, floor_price_wei
-     ), snapshot AS (
-       INSERT INTO club_floor_history (club_name, sample_hour, observed_at, price_wei)
-       SELECT name, date_trunc('hour', NOW(), 'UTC'), NOW(), floor_price_wei FROM updated
-       ON CONFLICT (club_name, sample_hour) DO NOTHING
      )
-     SELECT floor_price_wei FROM updated`,
+     UPDATE clubs
+     SET (floor_price_wei, floor_price_currency) = (SELECT price_wei, currency_address FROM cheapest),
+         last_floor_update = NOW()
+     WHERE name = $1
+     RETURNING floor_price_wei`,
     [club, CURRENCY_ADDRESSES.ETH, CURRENCY_ADDRESSES.WETH],
   );
-  return result.rows[0]?.floor_price_wei ?? null;
+  if (result.rows.length === 0) return { floorPrice: null };
+
+  const floorPrice = result.rows[0].floor_price_wei;
+  try {
+    await pool.query(
+      `INSERT INTO club_floor_history (club_name, sample_hour, observed_at, price_wei)
+       VALUES ($1, date_trunc('hour', NOW(), 'UTC'), NOW(), $2)
+       ON CONFLICT (club_name, sample_hour) DO NOTHING`,
+      [club, floorPrice],
+    );
+  } catch (error) {
+    return { floorPrice, historyError: error };
+  }
+  return { floorPrice };
 }
