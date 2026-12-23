@@ -43,7 +43,7 @@ describe.skipIf(!enabled)('sales and floor history', () => {
     await pool.query(`
       CREATE SCHEMA ${schema};
       CREATE TABLE clubs (name text PRIMARY KEY, floor_price_wei varchar(78), floor_price_currency varchar(42),
-                          last_floor_update timestamp);
+                          last_floor_update timestamptz);
       CREATE TABLE ens_names (id serial PRIMARY KEY, name text, clubs text[], expiry_date timestamptz);
       CREATE TABLE listings (ens_name_id int, price_wei varchar(78), currency_address varchar(42),
                              status text DEFAULT 'active', expires_at timestamptz);
@@ -91,6 +91,16 @@ describe.skipIf(!enabled)('sales and floor history', () => {
     } finally {
       await pool.query('ALTER TABLE club_floor_history_unavailable RENAME TO club_floor_history');
     }
+  });
+
+  it('records history in the hour the floor was calculated, not the hour it was saved', async () => {
+    const calculatedAt = new Date('2026-01-01T04:59:59.900Z');
+    const query = vi.fn((text: string, values: unknown[]) => pool.query(text, values));
+    query.mockResolvedValueOnce({ rows: [{ floor_price_wei: '7', last_floor_update: calculatedAt }] } as never);
+    expect(await refreshClubFloor({ query } as unknown as Pool, '999')).toEqual({ floorPrice: '7' });
+    expect((await pool.query('SELECT sample_hour, observed_at, price_wei FROM club_floor_history')).rows).toEqual([
+      { sample_hour: new Date('2026-01-01T04:00:00.000Z'), observed_at: calculatedAt, price_wei: '7' },
+    ]);
   });
 
   it('includes mixed-case WETH in both sales and floor snapshots', async () => {
