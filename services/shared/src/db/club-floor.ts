@@ -6,13 +6,13 @@ import { CURRENCY_ADDRESSES } from '../config';
 export async function refreshClubFloor(pool: Pool, club: string) {
   const result = await pool.query<{ floor_price_wei: string | null }>(
     `WITH cheapest AS (
-       SELECT l.price_wei, l.currency_address
+       SELECT l.price_wei, LOWER(l.currency_address) AS currency_address
        FROM listings l
        JOIN ens_names e ON e.id = l.ens_name_id
        WHERE l.status = 'active'
          AND (l.expires_at IS NULL OR l.expires_at > NOW())
          AND e.clubs @> ARRAY[$1]::text[]
-         AND l.currency_address IN ($2, $3)
+         AND LOWER(l.currency_address) IN ($2, $3)
          AND e.name NOT LIKE 'token-%'
          AND e.name NOT LIKE '%.%.eth'
          AND (e.expiry_date IS NULL OR e.expiry_date > NOW())

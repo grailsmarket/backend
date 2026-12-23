@@ -64,7 +64,7 @@ export async function chartsRoutes(fastify: FastifyInstance) {
            FROM sales s JOIN ens_names en ON en.id = s.ens_name_id
            WHERE en.clubs @> ARRAY[$1]::text[]
              AND s.sale_date BETWEEN NOW() - $2 * INTERVAL '1 hour' AND NOW()
-             AND s.currency_address IN ($3, $4)
+             AND LOWER(s.currency_address) IN ($3, $4)
            ORDER BY s.sale_date DESC, s.id DESC
            LIMIT $5
          )

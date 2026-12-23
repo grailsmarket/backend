@@ -7,7 +7,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { refreshClubFloor } from '../../../shared/src/db/club-floor';
 import { chartsRoutes } from '../routes/charts';
 
-const currencies = vi.hoisted(() => ({ ETH: 'eth', WETH: 'weth' }));
+const mixedCaseWeth = vi.hoisted(() => '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2');
+const currencies = vi.hoisted(() => ({ ETH: 'eth', WETH: mixedCaseWeth.toLowerCase() }));
 vi.mock('../../../shared/src/config', () => ({ CURRENCY_ADDRESSES: currencies }));
 vi.mock('../../../shared/src', () => ({ CURRENCY_ADDRESSES: currencies, getPostgresPool: () => pool }));
 
@@ -64,13 +65,13 @@ describe.skipIf(!enabled)('sales and floor history', () => {
 
   it('records the lowest eligible ETH or WETH listing once per hour, including empty markets', async () => {
     await pool.query(`
-      INSERT INTO listings VALUES (1,'100','eth'), (1,'99','weth'), (1,'1','usdc'), (2,'2','eth'),
+      INSERT INTO listings VALUES (1,'100','eth'), (1,'99','${currencies.WETH}'), (1,'1','usdc'), (2,'2','eth'),
         (3,'3','eth'), (4,'4','eth'), (5,'5','eth');
       INSERT INTO listings VALUES (1,'6','eth','sold',NULL), (1,'7','eth','active',NOW() - interval '1 second');
     `);
     expect(await refreshClubFloor(pool, '999')).toBe('99');
     expect((await pool.query("SELECT floor_price_currency FROM clubs WHERE name = '999'")).rows[0].floor_price_currency)
-      .toBe('weth');
+      .toBe(currencies.WETH);
     await pool.query('TRUNCATE listings');
     expect(await refreshClubFloor(pool, '999')).toBeNull();
     expect(await refreshClubFloor(pool, 'other')).toBeNull();
@@ -78,10 +79,26 @@ describe.skipIf(!enabled)('sales and floor history', () => {
     expect((await get('club=other')).json().data.floor).toEqual([{ date: expect.any(String), price_wei: null }]);
   });
 
+  it('includes mixed-case WETH in both sales and floor snapshots', async () => {
+    await pool.query(`INSERT INTO sales(ens_name_id, sale_price_wei, currency_address, sale_date)
+      VALUES (1, '12', $1, NOW() - interval '1 minute'), (1, '11', $2, NOW()), (1, '10', 'usdc', NOW())`,
+      [mixedCaseWeth, currencies.WETH]);
+    await pool.query(`INSERT INTO listings(ens_name_id, price_wei, currency_address)
+      VALUES (1, '8', $1), (1, '9', 'eth'), (1, '1', 'usdc')`, [mixedCaseWeth]);
+    await refreshClubFloor(pool, '999');
+    const response = await get('club=999&period=1d');
+    expect(response.statusCode, response.body).toBe(200);
+    const { sales, floor } = response.json().data;
+    expect.soft(sales.map((sale: { price_wei: string }) => sale.price_wei)).toEqual(['12', '11']);
+    expect(floor).toEqual([{ date: expect.any(String), price_wei: '8' }]);
+    expect((await pool.query("SELECT floor_price_currency FROM clubs WHERE name = '999'")).rows[0].floor_price_currency)
+      .toBe(currencies.WETH);
+  });
+
   it('filters both series by time and club, preserves wei and separates missing hours', async () => {
     await pool.query(`
       INSERT INTO sales(ens_name_id, sale_price_wei, currency_address, sale_date) VALUES
-        (1,'9007199254740993123','weth',NOW() - interval '2 hours'),
+        (1,'9007199254740993123','${currencies.WETH}',NOW() - interval '2 hours'),
         (1,'11','eth',NOW() - interval '2 days'), (1,'12','eth',NOW() - interval '15 days'),
         (1,'13','eth',NOW() - interval '31 days'), (1,'14','usdc',NOW()), (2,'15','eth',NOW()),
         (1,'16','eth',NOW() + interval '1 day');
