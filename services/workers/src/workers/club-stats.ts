@@ -1,5 +1,6 @@
 import PgBoss from 'pg-boss';
 import { logger } from '../utils/logger';
+import { refreshClubFloor } from '../../../shared/src/db/club-floor';
 import { getPostgresPool, ETH_WETH_FILTER, sqlExpiryPhase, sqlWithinGracePeriod } from '../../../shared/src';
 
 const pool = getPostgresPool();
@@ -26,57 +27,11 @@ async function recalculateFloorPrice(clubName: string): Promise<void> {
   logger.info({ clubName }, 'Recalculating floor price for club');
 
   try {
-    // Find minimum active listing price for club members (ETH and WETH)
-    // Excludes: expired names, placeholder names, subnames
-    const result = await pool.query(
-      `
-      SELECT MIN(l.price_wei::numeric) as floor_price,
-             l.currency_address
-      FROM listings l
-      JOIN ens_names e ON l.ens_name_id = e.id
-      WHERE l.status = 'active'
-        AND $1 = ANY(e.clubs)
-        AND ${ETH_WETH_FILTER}
-        AND e.name NOT LIKE 'token-%'
-        AND e.name NOT LIKE '%.%.eth'
-        AND (e.expiry_date IS NULL OR e.expiry_date > NOW())
-      GROUP BY l.currency_address
-      `,
-      [clubName]
-    );
-
-    if (result.rows.length > 0 && result.rows[0].floor_price) {
-      // Update floor price
-      await pool.query(
-        `
-        UPDATE clubs
-        SET floor_price_wei = $1,
-            floor_price_currency = $2,
-            last_floor_update = NOW()
-        WHERE name = $3
-        `,
-        [result.rows[0].floor_price.toString(), result.rows[0].currency_address, clubName]
-      );
-
-      logger.info(
-        { clubName, floorPrice: result.rows[0].floor_price.toString() },
-        'Updated club floor price'
-      );
-    } else {
-      // No active listings - clear floor price
-      await pool.query(
-        `
-        UPDATE clubs
-        SET floor_price_wei = NULL,
-            floor_price_currency = NULL,
-            last_floor_update = NOW()
-        WHERE name = $1
-        `,
-        [clubName]
-      );
-
-      logger.info({ clubName }, 'Cleared club floor price (no active listings)');
+    const { floorPrice, historyError } = await refreshClubFloor(pool, clubName);
+    if (historyError) {
+      logger.warn({ error: historyError, clubName }, 'Updated club floor price but failed to record floor history');
     }
+    logger.info({ clubName, floorPrice }, 'Updated club floor price');
   } catch (error) {
     logger.error({ error, clubName }, 'Error recalculating floor price');
     throw error;

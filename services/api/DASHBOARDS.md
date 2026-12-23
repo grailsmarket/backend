@@ -22,7 +22,13 @@ Create with a trimmed `name` (1–100 characters, unique per user), optional
 `isDefault`. The user can save up to 10 dashboards of 20 widgets each.
 Each `layouts` array under `lg`, `md`, `sm` and `xs` holds grid items whose
 `i` keys refer to widget instances in `components`. See the
-[widget schemas](src/schemas/dashboard-layouts.ts) for the 23 supported types.
+[widget schemas](src/schemas/dashboard-layouts.ts) for supported types, including
+legacy layouts. The `premium` widget uses the Domains settings and public filter
+allowlist. Its initial filters are `status: ["Premium"]` and `sort: "expiry_date_desc"`.
+
+Keep dashboard and widget names as plain text (100 and 256 characters maximum).
+The API escapes `<`, `>` and `&` in JSON responses. Render parsed names as text,
+including in copied dashboards. Do not insert them into raw HTML.
 
 Use the returned `id` and `revision` for subsequent saves. Each PUT must include
 `expectedRevision` from the last successful read or write of that layout.
@@ -61,15 +67,34 @@ layouts return 404. Duplicate names and copying one's own publication return
 The comments widget can use `GET /api/v1/comments/feed?author=0x…` to filter by
 commenter, independently of `owner` (the ENS name owner), clubs and watchlist.
 
+## Category sales and floor prices
+
+Save `sales-floor-chart` with `category` (one club name or null until selected)
+and `period` (`24h`, `7d` or `30d`). With a category selected, call
+`GET /api/v1/charts/sales-floor?club=999&period=1d`. Use `1d` for `24h`.
+The other periods are unchanged. The default is `7d`. Invalid queries return 400.
+
+The public response includes `data.club`, `data.period`, `data.sales` (date, name,
+price_wei), `data.floor` (date, price_wei) and `data.truncated`. Both series use
+ISO timestamps in ascending order and decimal strings for ETH/WETH amounts in wei.
+Sales use current category membership. When truncated, the newest 2,000 sales
+are returned. Missing data produces empty arrays.
+
+The first full floor calculation in each UTC hour records the lowest eligible
+active listing. A null price means no listing or a gap between observations.
+Break the line at nulls. Coverage begins when the updated worker runs. Historical
+listing rows do not reliably preserve past prices and cancellation times.
+
 ## Database and tests
 
-On an existing main database with migrations recorded through 0915, run
-`npm run migrate -w @grails/api` from the source checkout. This applies
-`0916_create_dashboard_layouts.sql`, `0917_dashboard_sharing.sql` and
-`0918_dashboard_layout_revisions.sql` in order.
-The historical migration sequence assumes existing marketplace tables.
+After dashboard migrations 0916–0918, apply
+[`0919_club_floor_history.sql`](migrations/seq/0919_club_floor_history.sql)
+once before deploying the worker and API, then deploy the UI. The migration
+requires the existing `clubs` table. For rollback, revert the UI first and
+keep the API compatible with saved widgets. Revert the worker before retiring
+the chart API. Leave the additive history table in place to preserve observations.
 
-Run `npm run test -w @grails/api -- dashboard-layouts` for schema and request
+Run `npm run test -w @grails/api -- dashboard-layouts sales-floor` for schema and request
 tests. For PostgreSQL tests, set `DASHBOARD_TEST_DATABASE` to a local database
 name ending in `_test` and use the standard `PGHOST`, `PGPORT`, `PGUSER` and
 `PGPASSWORD` variables. Tests create and drop a private, randomly named schema.

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SalesFloorClub } from './sales-floor';
 import { normalizeEnsName } from '../../../shared/src/utils/ens-normalize';
 
 export const MAX_DASHBOARDS_PER_USER = 10;
@@ -21,7 +22,7 @@ const Query = z.string().max(4096);
 const Widget = z.object({ name: z.string().max(256).default('') }).passthrough();
 const ComponentConfig = z.discriminatedUnion('type', [
   Widget.extend({
-    type: z.enum(['domains', 'ai-search']),
+    type: z.enum(['domains', 'premium', 'ai-search']),
     viewType: ViewType,
     filters: z.record(z.unknown()),
     filtersOpen: z.boolean(),
@@ -38,6 +39,11 @@ const ComponentConfig = z.discriminatedUnion('type', [
     category: Category,
   }),
   Widget.extend({ type: z.literal('holders'), categories: Labels }),
+  Widget.extend({
+    type: z.literal('sales-floor-chart'),
+    period: z.enum(['24h', '7d', '30d']),
+    category: SalesFloorClub.nullable(),
+  }),
   Widget.extend({
     type: z.literal('leaderboard'),
     sortBy: z.enum(['names_owned', 'names_in_clubs', 'expired_names', 'names_listed', 'names_sold', 'sales_volume']),
@@ -205,6 +211,7 @@ export function publicDashboardContent(source: DashboardContent): DashboardConte
     const path = ['components', id];
     switch (widget.type) {
       case 'domains':
+      case 'premium':
       case 'ai-search':
         widget.filters = PublicFilters.parse(widget.filters, { path: [...path, 'filters'] });
         break;
