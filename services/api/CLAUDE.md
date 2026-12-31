@@ -505,7 +505,7 @@ Event-type, platform, price, and watchlist filters are independent — all must 
 | Value | Description |
 |-------|-------------|
 | `price` | Sort by the price of the name's displayed (cheapest) listing, in a common unit (see below) |
-| `expiry_date` | Sort by expiration date |
+| `expiry_date` | Sort by expiration date. With an owner filter, sorts by when the grace period ends (expiry + 90 days for ENSv1, 28 for ENSv2), i.e. time left to renew |
 | `registration_date` | Sort by registration date |
 | `last_sale_date` | Sort by last sale date |
 | `character_count` | Sort by name length |

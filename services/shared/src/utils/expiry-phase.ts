@@ -128,6 +128,15 @@ export function sqlPastGracePeriod(alias = 'en'): string {
   return `(${expiry} <= NOW() - ${V2} AND (${version} = 2 OR ${expiry} <= NOW() - ${V1}))`;
 }
 
+/**
+ * When the owner loses the name (expiry + grace period), for sorting by time remaining.
+ * NULL when the name has no expiry.
+ */
+export function sqlGracePeriodEnd(alias = 'en'): string {
+  const { expiry, version } = cols(alias);
+  return `(${expiry} + CASE WHEN ${version} = 2 THEN ${V2} ELSE ${V1} END)`;
+}
+
 /** SQL condition for one phase. */
 export function sqlExpiryPhase(phase: ExpiryPhase, alias = 'en'): string {
   const { expiry, version } = cols(alias);
@@ -190,6 +199,32 @@ export function esExpiryPhaseQuery(phase: ExpiryPhase): object {
     case 'available':
       return esByVersion(esRange(null, v1End), esRange(null, v2End));
   }
+}
+
+/**
+ * Elasticsearch sort by when the owner loses the name (expiry + grace period). Names without
+ * an expiry go last in both directions. The script runs on every matching document, so use it
+ * only on narrow queries such as one owner's names.
+ */
+export function esGracePeriodEndSort(order: 'asc' | 'desc'): object {
+  return {
+    _script: {
+      type: 'number',
+      order,
+      script: {
+        lang: 'painless',
+        source:
+          "if (doc['expiry_date'].size() == 0) return params.missing; " +
+          "boolean v2 = doc['ens_version'].size() > 0 && doc['ens_version'].value == 2; " +
+          "return doc['expiry_date'].value.toInstant().toEpochMilli() + (v2 ? params.v2Grace : params.v1Grace);",
+        params: {
+          v1Grace: GRACE_PERIOD_DAYS_V1 * DAY_MS,
+          v2Grace: GRACE_PERIOD_DAYS_V2 * DAY_MS,
+          missing: order === 'asc' ? Number.MAX_SAFE_INTEGER : Number.MIN_SAFE_INTEGER,
+        },
+      },
+    },
+  };
 }
 
 /** Elasticsearch query for names registered or in grace (not yet past the grace period). */
