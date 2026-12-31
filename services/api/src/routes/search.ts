@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { getPostgresPool, getElasticsearchClient, config, type APIResponse, sqlExpiryPhase, sqlWithinGracePeriod, ensNameIdForName, sqlDisplayedListing, sqlDisplayedListingPriceEthWei, getEthUsdPrice } from '../../../shared/src';
+import { getPostgresPool, getElasticsearchClient, config, type APIResponse, sqlExpiryPhase, sqlGracePeriodEnd, sqlWithinGracePeriod, ensNameIdForName, sqlDisplayedListing, sqlDisplayedListingPriceEthWei, getEthUsdPrice } from '../../../shared/src';
 import { buildSearchResults, createUnregisteredPlaceholder, registrationFields, type SearchResult } from '../utils/response-builder';
 import { buildESFilters, buildESSort, buildESQuery } from '../utils/elasticsearch-filters';
 import { sqlNameSearchPattern } from '../utils/name-search';
@@ -947,6 +947,8 @@ export async function searchRoutes(fastify: FastifyInstance) {
       let orderByClause = '';
       const order = sortOrder || (sortBy === 'ranking' ? 'asc' : 'desc');
       const sqlOrder = order.toUpperCase();
+      // Owner-filtered expiry sorts order by time left to renew (see buildESSort)
+      const sortByGraceEnd = sortBy === 'expiry_date' && !!resolvedOwnerAddress;
 
       if (sortBy === 'last_sale_price') {
         // Sort by USD value for proper cross-currency comparison
@@ -964,6 +966,8 @@ export async function searchRoutes(fastify: FastifyInstance) {
       } else if (sortBy === 'offer') {
         // Sort by highest offer price using the aliased cast column
         orderByClause = `ORDER BY offer_sort ${sqlOrder} NULLS LAST`;
+      } else if (sortByGraceEnd) {
+        orderByClause = `ORDER BY sort_value ${sqlOrder} NULLS LAST, name ASC`;
       } else if (sortBy === 'expiry_date') {
         orderByClause = `ORDER BY en.expiry_date ${sqlOrder} NULLS LAST`;
       } else if (sortBy === 'registration_date') {
@@ -1052,6 +1056,8 @@ export async function searchRoutes(fastify: FastifyInstance) {
         selectClause = `${hasSpecificClubs ? nameSelect : 'DISTINCT en.name'}, COALESCE(en.view_count, 0) as sort_value`;
       } else if (sortBy === 'last_sale_price') {
         selectClause = `${hasSpecificClubs ? nameSelect : 'DISTINCT en.name'}, en.last_sale_price_usd`;
+      } else if (sortByGraceEnd) {
+        selectClause = `${nameSelect}, ${sqlGracePeriodEnd('en')} as sort_value`;
       } else if (sortBy === 'expiry_date') {
         selectClause = `${hasSpecificClubs ? nameSelect : 'DISTINCT en.name'}, en.expiry_date`;
       } else if (sortBy === 'registration_date') {
@@ -1096,13 +1102,13 @@ export async function searchRoutes(fastify: FastifyInstance) {
         dataQuery = `
           WITH ranked_listings AS (
             SELECT en.name, l.seller_address, l.created_at, l.expires_at,
-                   en.expiry_date, en.registration_date, en.creation_date, en.last_sale_date, en.last_sale_price_usd,
+                   en.expiry_date, en.ens_version, en.registration_date, en.creation_date, en.last_sale_date, en.last_sale_price_usd,
                    en.view_count, en.highest_offer_wei, en.clubs, en.id as ens_name_id,
                    ROW_NUMBER() OVER (PARTITION BY l.seller_address ORDER BY l.created_at DESC) as rn
             FROM ${hasSpecificClubs ? clubFromWithListings : 'listings l JOIN ens_names en ON l.ens_name_id = en.id'}
             WHERE ${whereClause}
           )
-          SELECT name${hasSpecificClubs ? ', TRUE AS is_registered' : ''}${sortBy === 'price' ? `, ${sqlDisplayedListingPriceEthWei('ranked_listings.ens_name_id')} as sort_value` : sortBy === 'watchers_count' ? ', COALESCE(wc.watchers_count, 0) as sort_value' : sortBy === 'view_count' ? ', COALESCE(view_count, 0) as sort_value' : sortBy === 'last_sale_price' ? ', last_sale_price_usd' : sortBy === 'expiry_date' ? ', expiry_date' : sortBy === 'registration_date' ? ', registration_date' : sortBy === 'creation_date' ? ', creation_date' : sortBy === 'last_sale_date' ? ', last_sale_date' : sortBy === 'listing_date' ? ', created_at as sort_value' : sortBy === 'listing_expiry' ? ', expires_at as sort_value' : sortBy === 'character_count' ? ", LENGTH(REPLACE(name, '.eth', '')) as sort_value" : sortBy === 'clubs_count' ? ', COALESCE(array_length(clubs, 1), 0) as sort_value' : sortBy === 'offer' ? ', CAST(highest_offer_wei AS NUMERIC) as offer_sort' : sortBy === 'ranking' ? ', cm_rank.rank as sort_value' : ', created_at'}
+          SELECT name${hasSpecificClubs ? ', TRUE AS is_registered' : ''}${sortBy === 'price' ? `, ${sqlDisplayedListingPriceEthWei('ranked_listings.ens_name_id')} as sort_value` : sortBy === 'watchers_count' ? ', COALESCE(wc.watchers_count, 0) as sort_value' : sortBy === 'view_count' ? ', COALESCE(view_count, 0) as sort_value' : sortBy === 'last_sale_price' ? ', last_sale_price_usd' : sortByGraceEnd ? `, ${sqlGracePeriodEnd('')} as sort_value` : sortBy === 'expiry_date' ? ', expiry_date' : sortBy === 'registration_date' ? ', registration_date' : sortBy === 'creation_date' ? ', creation_date' : sortBy === 'last_sale_date' ? ', last_sale_date' : sortBy === 'listing_date' ? ', created_at as sort_value' : sortBy === 'listing_expiry' ? ', expires_at as sort_value' : sortBy === 'character_count' ? ", LENGTH(REPLACE(name, '.eth', '')) as sort_value" : sortBy === 'clubs_count' ? ', COALESCE(array_length(clubs, 1), 0) as sort_value' : sortBy === 'offer' ? ', CAST(highest_offer_wei AS NUMERIC) as offer_sort' : sortBy === 'ranking' ? ', cm_rank.rank as sort_value' : ', created_at'}
           FROM ranked_listings
           ${sortBy === 'watchers_count' ? 'LEFT JOIN (SELECT ens_name_id, COUNT(DISTINCT user_id) as watchers_count FROM watchlist GROUP BY ens_name_id) wc ON wc.ens_name_id = ranked_listings.ens_name_id' : ''}
           ${sortBy === 'ranking' ? rankingJoin.replace('en.name', 'ranked_listings.name') : ''}
@@ -1784,6 +1790,10 @@ export async function searchRoutes(fastify: FastifyInstance) {
               orderBy = `sort_value ${order} NULLS LAST, en.name ASC`;
               break;
             case 'expiry_date':
+              // With an owner filter, order by time left to renew (see buildESSort)
+              sortValue = resolvedOwnerAddress ? sqlGracePeriodEnd('en') : 'en.expiry_date';
+              orderBy = `sort_value ${order} ${nullsLast}, en.name ASC`;
+              break;
             case 'registration_date':
             case 'creation_date':
             case 'last_sale_date':

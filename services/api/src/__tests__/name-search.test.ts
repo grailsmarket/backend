@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { esNameSearchClause, searchLabel, sqlNameSearchPattern } from '../utils/name-search';
 import { buildESQuery, buildESSort } from '../utils/elasticsearch-filters';
+import { esGracePeriodEndSort } from '../../../shared/src';
 
 // elasticsearch-filters imports these from shared, whose config needs a full environment (vi.mock is hoisted)
 vi.mock('../../../shared/src', () => ({
   esExpiryPhaseQuery: () => ({}),
+  esGracePeriodEndSort: (order: string) => ({ graceEnd: order }),
   esWithinGracePeriodQuery: () => ({}),
   ETH_LIKE_CURRENCIES: [],
   USDC_ADDRESS: '',
@@ -120,5 +122,14 @@ describe('buildESSort with a text query', () => {
 
   it('lets an explicit sort win', () => {
     expect(buildESSort({ q: 'game', sortBy: 'expiry_date', sortOrder: 'asc' })).toEqual([{ expiry_date: { order: 'asc' } }]);
+  });
+
+  it('sorts an owner\'s names by the end of the grace period', () => {
+    for (const sortOrder of ['asc', 'desc'] as const) {
+      expect(buildESSort({ sortBy: 'expiry_date', sortOrder, resolvedOwnerAddress: '0xabc' })).toEqual([
+        esGracePeriodEndSort(sortOrder),
+        { 'name.keyword': { order: 'asc' } },
+      ]);
+    }
   });
 });

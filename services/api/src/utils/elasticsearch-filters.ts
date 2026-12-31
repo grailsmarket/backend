@@ -3,7 +3,7 @@
  * Used by both /search and /watchlist/search endpoints
  */
 
-import { esExpiryPhaseQuery, esWithinGracePeriodQuery, ETH_LIKE_CURRENCIES, USDC_ADDRESS, ethWeiToUsdcUnits } from '../../../shared/src';
+import { esExpiryPhaseQuery, esGracePeriodEndSort, esWithinGracePeriodQuery, ETH_LIKE_CURRENCIES, USDC_ADDRESS, ethWeiToUsdcUnits } from '../../../shared/src';
 import { esNameSearchClause } from './name-search';
 
 export interface ESFilterOptions {
@@ -733,6 +733,11 @@ export function buildESSort(options: {
           missing: '_last'
         }
       });
+    } else if (sortBy === 'expiry_date' && resolvedOwnerAddress) {
+      // Portfolio view: order by time left to renew. ENSv1 and ENSv2 grace periods differ, so
+      // the raw expiry date would bury v2 names that are about to be lost.
+      sort.push(esGracePeriodEndSort(order === 'asc' ? 'asc' : 'desc'));
+      sort.push({ 'name.keyword': { order: 'asc' } });
     } else if (sortBy === 'listing_date') {
       sort.push({
         'listing_created_at': {
